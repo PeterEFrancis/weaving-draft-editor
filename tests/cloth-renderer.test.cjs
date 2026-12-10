@@ -3,6 +3,18 @@ const assert = require('node:assert/strict');
 const ClothSimulation = require('../assets/cloth-simulation.js');
 const { ClothMeshBuilder } = require('../assets/cloth-renderer.js');
 
+test('the rendered loom follows the rectangular draft with equal margins on every side', () => {
+  for (const [rows, cols] of [[3, 6], [6, 3], [3, 5], [4, 4]]) {
+    const cloth = new ClothSimulation(Array.from({ length: rows }, (_, row) =>
+      Array.from({ length: cols }, (_, col) => (row + col) % 2 === 0)), { warpEnds: 'fixed' });
+    const frame = new ClothMeshBuilder().build({ ...cloth, yarns: [] });
+    assert.equal(frame.low[0], -frame.high[0]);
+    assert.equal(frame.low[1], -frame.high[1]);
+    assert(Math.abs(frame.high[0] - frame.low[0] - (cols + 2 + .12)) < 1e-9);
+    assert(Math.abs(frame.high[1] - frame.low[1] - (rows + 2 + .12)) < 1e-9);
+  }
+});
+
 test('large connected weft meshes retain local triangles across 16-bit index boundaries', () => {
   const cloth = new ClothSimulation(Array.from({ length: 16 }, (_, row) => Array.from({ length: 30 }, (_, col) => (row + col) % 2 === 0)), {
     warpEnds: 'fixed', weftEnds: 'connected', diameter: .38

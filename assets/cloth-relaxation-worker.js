@@ -49,6 +49,6 @@ function startClothRelaxationWorker(root) {
 }
 
 if (typeof importScripts === 'function') {
-  importScripts('cloth-simulation.js?v=contact-grid-2', 'cloth-equilibrium.js?v=local-workers-1');
+  importScripts('cloth-simulation.js?v=loom-shape-4', 'cloth-equilibrium.js?v=local-workers-1');
   startClothRelaxationWorker(self);
 }

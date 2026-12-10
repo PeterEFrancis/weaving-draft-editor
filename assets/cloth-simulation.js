@@ -1,6 +1,6 @@
 /* Qualitative elastic yarns meet through unilateral capsule contact. Each yarn
  * family either returns through connected edge loops or stays anchored to a
- * square loom. No additional weave is added around the supplied draft.
+ * rectangular loom. No additional weave is added around the supplied draft.
  * Straight physics segments per crossing interval resolve crimp/contact;
  * yarn lengths contract, with geometric bending and capsule yarn contact.
  * Contact friction resists material slip; gravity and calibrated fiber properties are omitted.
@@ -42,7 +42,10 @@ function installClothSimulation(root) {
       this.warpEnds = warpEnds === 'fixed' ? 'fixed' : 'connected';
       this.weftEnds = weftEnds === 'fixed' ? 'fixed' : 'connected';
       this.fixedNodes = new Set();
-      this.loom = this.warpEnds === 'fixed' || this.weftEnds === 'fixed' ? { halfSize: Math.max(this.rows - 1, this.cols - 1) / 2 + 1.5 } : null;
+      this.loom = this.warpEnds === 'fixed' || this.weftEnds === 'fixed' ? {
+        halfWidth: (this.cols - 1) / 2 + 1.5,
+        halfHeight: (this.rows - 1) / 2 + 1.5
+      } : null;
       this.diameter = Math.max(.2, Math.min(.95, diameter));
       const materials = Object.fromEntries([['warp', this.cols], ['weft', this.rows]].map(([kind, count]) => [kind,
         Array.from({ length: count }, (_, index) => {
@@ -168,8 +171,8 @@ function installClothSimulation(root) {
       };
       const addFixedEnd = (kind, chain, count, side) => {
         const end = chain[side < 0 ? 0 : count - 1];
-        const x = kind === 'weft' ? side * this.loom.halfSize : end.x;
-        const y = kind === 'warp' ? side * this.loom.halfSize : end.y;
+        const x = kind === 'weft' ? side * this.loom.halfWidth : end.x;
+        const y = kind === 'warp' ? side * this.loom.halfHeight : end.y;
         const segments = Math.ceil(Math.hypot(x - end.x, y - end.y, end.z) * this.segmentsPerCrossing);
         const nodes = [end];
         for (let k = 1; k <= segments; k++) {
@@ -185,12 +188,8 @@ function installClothSimulation(root) {
           for (const chain of chains) for (const side of [-1, 1]) addFixedEnd(kind, chain, count, side);
         } else {
           addTurns(kind, chains, count);
-          // The continuous yarn has two loose tips after its alternating turns.
-          // Attach those tips whenever a loom is holding the sample.
-          if (this.loom) {
-            addFixedEnd(kind, chains[0], count, -1);
-            addFixedEnd(kind, chains[chains.length - 1], count, chains.length % 2 ? 1 : -1);
-          }
+          // Connected yarns keep their two free tips at the actual draft edges.
+          // Only fixed families gain tails to the loom.
         }
       };
       finishEnds('weft', weft, this.cols, this.weftEnds);

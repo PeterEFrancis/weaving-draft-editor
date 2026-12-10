@@ -154,6 +154,23 @@ test('Petrini deflected double weave matches the complete source image', () => {
   assert.deepEqual(get('buildTransferPayload(getPatternById("deflected-double-weave")).draft'), draft);
 });
 
+test('four-shaft deflected double weave preserves Petrini\'s tabby-connected draft', () => {
+  const pattern = patterns.find(entry => entry.id === 'deflected-double-weave-four');
+  const draft = pattern.draft;
+  assert.deepEqual([draft.shafts, draft.treadles, draft.warp, draft.picks], [4, 6, 36, 44]);
+  const threadingUnit = [2, 1, 2, 1, 2, 1, 4, 3, 4, 3];
+  assert.deepEqual(warpShafts(draft), [...Array(3).fill(threadingUnit).flat(), 2, 1, 2, 1, 2, 1]);
+  const sheds = [[1, 3, 4], [2, 3, 4], [3], [4], [1, 3], [2, 4]];
+  const pickUnit = [5, 6, 1, 2, 1, 2, 1, 2, 5, 6, 3, 4, 3, 4];
+  [...Array(3).fill(pickUnit).flat(), 5, 6].forEach((treadle, pick) => {
+    assert.deepEqual(raised(draft, pick), sheds[treadle - 1]);
+    assert.equal(draft.treadling[pick].find(Boolean), draft.patternColors[treadle === 3 || treadle === 4 ? 1 : 0].id);
+  });
+  assert.deepEqual(families.find(family => family.id === 'deflected-double-weave').memberIds,
+    ['deflected-double-weave-four', 'deflected-double-weave']);
+  assert.deepEqual(get('buildTransferPayload(getPatternById("deflected-double-weave-four")).draft'), draft);
+});
+
 test('double-weave bottom picks hold up the complete top layer', () => {
   const draft = byId('separate').draft;
   assert.deepEqual([0,1,2,3].map(p => raised(draft,p)), [[1],[3],[1,2,3],[1,3,4]]);

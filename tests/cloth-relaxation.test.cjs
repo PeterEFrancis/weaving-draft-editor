@@ -62,7 +62,8 @@ test('an unbound outer warp disengages while an interlaced outer warp remains en
       col === 5 && !interlaced ? false : (row + col) % 2 === 0));
     const cloth = new ClothSimulation(draft, { diameter: .38, warpEnds: 'fixed', weftEnds: 'connected', warpTension: 1, weftTension: 4, friction: 0 });
     cloth.release();
-    for (let step = 0; step < 720; step++) cloth.step(1 / 120);
+    // Free connected tips need time to release strain before comparing shapes.
+    for (let step = 0; step < 2160; step++) cloth.step(1 / 120);
     assert(cloth.nodes.every(node => [node.x, node.y, node.z].every(Number.isFinite)));
     assertAnchors(cloth);
     assertClearance(cloth);

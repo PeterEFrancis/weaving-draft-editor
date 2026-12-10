@@ -14,6 +14,6 @@ function startClothRendererWorker(root) {
 }
 
 if (typeof importScripts === 'function') {
-  importScripts('cloth-renderer.js?v=local-workers-1');
+  importScripts('cloth-renderer.js?v=loom-shape-4');
   startClothRendererWorker(self);
 }

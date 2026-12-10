@@ -94,7 +94,7 @@ function installClothRenderer(root) {
 
     _startWorker() {
       if (typeof Worker === 'undefined') { this.builder = new ClothMeshBuilder(); return; }
-      this.worker = createClothWorker('assets/cloth-renderer-worker.js?v=local-workers-1',
+      this.worker = createClothWorker('assets/cloth-renderer-worker.js?v=loom-shape-4',
         [installClothRenderer, startClothRendererWorker]);
       this.worker.onmessage = ({ data }) => {
         this.busy = false;
@@ -327,8 +327,8 @@ function installClothRenderer(root) {
       const { sides, samples } = detail, axes = ['x', 'y', 'z'];
       let paths = this._paths(simulation);
       if (simulation.loom) {
-        const h = simulation.loom.halfSize;
-        const nodes = [[0, -h], [h, -h], [h, h], [-h, h], [-h, -h], [0, -h]].map(([x, y]) => ({ x, y, z: 0 }));
+        const { halfWidth: w, halfHeight: h } = simulation.loom;
+        const nodes = [[0, -h], [w, -h], [w, h], [-w, h], [-w, -h], [0, -h]].map(([x, y]) => ({ x, y, z: 0 }));
         paths = [...paths, { kind: 'binding', diameter: .12, closed: true, nodes }];
       }
 

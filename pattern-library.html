@@ -1619,6 +1619,31 @@
       });
     }
 
+    function buildFourShaftDeflectedDoubleWeave() {
+      const colors = makePalette(
+        { value: "#c24868" },
+        { value: "#663b4e", thickness: 1.5 }
+      );
+      // Petrini's complete chart: three repeats plus balancing ends and picks.
+      const threadingUnit = [1, 0, 1, 0, 1, 0, 3, 2, 3, 2];
+      const treadlingUnit = [4, 5, 0, 1, 0, 1, 0, 1, 4, 5, 2, 3, 2, 3];
+      const threadingSequence = [...Array.from({ length: 3 }, () => threadingUnit).flat(), ...threadingUnit.slice(0, 6)];
+      const treadlingSequence = [...Array.from({ length: 3 }, () => treadlingUnit).flat(), 4, 5];
+      return buildDraftFromTieup({
+        shafts: 4,
+        tieup: makeTieupFromLiftedShafts(4, [
+          [0, 2, 3], [1, 2, 3], [2], [3], [0, 2], [1, 3]
+        ]),
+        threadingSequence,
+        treadlingSequence,
+        patternColors: colors,
+        warp: threadingSequence.length,
+        picks: treadlingSequence.length,
+        warpColorAt: index => colors[threadingSequence[index] < 2 ? 0 : 1].id,
+        weftColorAt: index => colors[treadlingSequence[index] === 2 || treadlingSequence[index] === 3 ? 1 : 0].id
+      });
+    }
+
     function buildDeflectedDoubleWeave() {
       const colors = makePalette({ value: "#a3bf6b" }, { value: "#525c9d" });
       // Preserve the complete 66-end/pick sample in Marcy Petrini's chart.
@@ -2203,7 +2228,7 @@
       {
         id: "deflected-double-weave",
         category: "Double & Bound",
-        title: "Deflected Double Weave",
+        title: "Deflected Double Weave — 8 Shafts",
         shortMeta: "8 shaft",
         kicker: "Two-color deflected double weave · 8 shafts · 8 treadles",
         description: "Green and blue blocks form crosses and nested square outlines. Plain-weave areas alternate with floats that allow the yarns to shift after weaving. Preserves the complete 66-end, 66-pick sample from the source chart.",
@@ -2211,6 +2236,18 @@
         sourceUrl: "https://www.marcypetrini.com/images/blog/blog%20065_02_deflected%20double%20weave.png",
         previewRepeats: 1,
         draft: buildDeflectedDoubleWeave()
+      },
+      {
+        id: "deflected-double-weave-four",
+        category: "Double & Bound",
+        title: "Deflected Double Weave — 4 Shafts",
+        shortMeta: "4 shaft",
+        kicker: "Two-block deflected double weave · 4 shafts · 6 treadles",
+        description: "Six-end Tencel blocks alternate with four-end wool blocks, connected by tabby picks. The wool floats can shrink during wet-finishing to produce a puckered surface; the flat preview shows the interlacements before finishing. Preserves the complete 36-end, 44-pick source chart, using two yarn colors for the matching warp and weft systems.",
+        source: "Marcy Petrini · Deflected Double Weave on 4 Shafts",
+        sourceUrl: "https://www.marcypetrini.com/images/Pictionary/Deflected%20Double%20Weave%20on%204%20Shafts.pdf",
+        previewRepeats: 1,
+        draft: buildFourShaftDeflectedDoubleWeave()
       },
       {
         id: "turned-taquete",
@@ -2537,7 +2574,7 @@
         id: "deflected-double-weave",
         category: "Double & Bound",
         title: "Deflected Double Weave",
-        memberIds: ["deflected-double-weave"]
+        memberIds: ["deflected-double-weave-four", "deflected-double-weave"]
       },
       {
         id: "turned-taquete",

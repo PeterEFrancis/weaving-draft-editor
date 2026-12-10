@@ -178,7 +178,7 @@
       // Retain an idle worker so its solver stays compiled between adjustments.
       let current;
       try {
-        current = worker || createClothWorker('assets/cloth-relaxation-worker.js?v=contact-grid-2',
+        current = worker || createClothWorker('assets/cloth-relaxation-worker.js?v=loom-shape-4',
           [installClothSimulation, installClothEquilibrium, startClothRelaxationWorker]);
       } catch {
         finishUpdate('Could not start the cloth simulator.');
