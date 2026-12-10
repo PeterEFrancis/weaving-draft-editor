@@ -2129,6 +2129,7 @@
 <main class="container-fluid page-shell">
       <div class="workspace-card">
         <div class="workspace-toolbar">
+          <p class="small mb-1" id="draft-autosave-notice" role="status" hidden></p>
           <div class="workspace-toolbar-action-row">
             <div class="workspace-toolbar-action-groups">
               <div class="workspace-toolbar-actions">
@@ -2271,6 +2272,8 @@
                   </span>
                   <span class="toolbar-action-label">Redo</span>
                 </button>
+                <button type="button" class="sett-estimate-info" data-bs-toggle="modal" data-bs-target="#editing-shortcuts-modal"
+                  aria-haspopup="dialog" aria-label="Editing shortcuts" title="Editing shortcuts">i</button>
               </div>
             </div>
 
@@ -2541,6 +2544,34 @@
 
 </main>
 
+<div class="modal fade draft-print-modal" id="editing-shortcuts-modal" tabindex="-1" aria-labelledby="editing-shortcuts-title" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 class="h4 mb-0" id="editing-shortcuts-title">Editing shortcuts</h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <h3 class="h6">Threading and treadling</h3>
+        <p>Drag between two cells to draw a straight line. Hold a digit from <kbd>0</kbd> to <kbd>9</kbd> to skip that many ends or picks between edits. Hold <kbd>1</kbd> for every other end or pick.</p>
+        <p>Hold <kbd>U</kbd> (unique) and click or drag in the treadling grid to assign each edited pick to a single treadle.</p>
+        <p>Hold <kbd>C</kbd> (color) and click or drag in the threading or treadling grid to recolor existing warp ends or picks with the selected yarn.</p>
+        <h3 class="h6">Undo and redo</h3>
+        <ul>
+          <li>Undo with <kbd>⌘ Z</kbd> or <kbd>Ctrl+Z</kbd>.</li>
+          <li>Redo with <kbd>⌘ Shift Z</kbd>, <kbd>Ctrl+Shift+Z</kbd>, or <kbd>Ctrl+Y</kbd>.</li>
+        </ul>
+        <h3 class="h6">Scroll and zoom</h3>
+        <ul class="mb-0">
+          <li>Over the draft, scroll to move through the grid. Hold <kbd>Shift</kbd> and scroll to move sideways.</li>
+          <li>Pinch to zoom the draft, or hold <kbd>⌘</kbd> or <kbd>Ctrl</kbd> and scroll.</li>
+          <li>In Fabric Preview, drag to pan and scroll to zoom.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div class="modal fade draft-print-modal" id="draft-print-modal" tabindex="-1" aria-labelledby="draft-print-modal-label" aria-hidden="true">
   <div class="modal-dialog modal-dialog-centered">
     <div class="modal-content">
@@ -2741,6 +2772,7 @@ const draftAutosaveDelayMs = 150;
 const draftHistoryLimit = 200;
 const draftHistoryCommitDelayMs = 80;
 let draftAutosaveTimeoutId = null;
+let draftNeedsAutosave = false;
 let draftHistoryEntries = [];
 let draftHistoryIndex = -1;
 let draftHistoryCommitTimeoutId = null;
@@ -2779,11 +2811,17 @@ function getDraftName() {
 }
 
 function persistActiveDraftName() {
+  const name = getDraftName();
   try {
-    window.sessionStorage.setItem(draftActiveNameSessionKey, getDraftName());
+    window.sessionStorage.setItem(draftActiveNameSessionKey, name);
   } catch (error) {
-    // Ignore storage failures so drafting can continue uninterrupted.
+    // The history entry also retains the name across a refresh.
   }
+  try {
+    if (window.history.state?.drafterName !== name) {
+      window.history.replaceState({ ...window.history.state, drafterName: name }, "");
+    }
+  } catch (error) { /* Session storage remains available in most browsers. */ }
 }
 
 function setDraftName(value, { updateInput = true, persistSession = true } = {}) {
@@ -2800,6 +2838,7 @@ function setDraftName(value, { updateInput = true, persistSession = true } = {})
 }
 
 function restoreActiveDraftName() {
+  if (window.history.state?.drafterName) return normalizeDraftName(window.history.state.drafterName);
   try {
     return normalizeDraftName(window.sessionStorage.getItem(draftActiveNameSessionKey), defaultDraftName);
   } catch (error) {
@@ -3343,24 +3382,52 @@ function scheduleDraftHistoryCommit() {
   }, draftHistoryCommitDelayMs);
 }
 
-function saveDraftToLocalStorage() {
-  if (isDraftAutosaveSuspended) {
+function showDraftAutosaveNotice(text = "") {
+  const notice = document.getElementById("draft-autosave-notice");
+  notice.textContent = text;
+  notice.hidden = !text;
+}
+
+const tabRecoveryNotice = "Saved for refresh in this tab. Use Save to keep a file copy.";
+
+function tryDraftAutosave(storageName, key) {
+  try {
+    const storage = window[storageName];
+    const historyCount = Math.max(1, draftHistoryEntries.length);
+    const limits = [historyCount, ...[80, 40, 20, 10, 3, 1, 0].filter(n => n < historyCount)];
+    for (const historyLimit of limits) {
+      try {
+        storage.setItem(key, JSON.stringify(buildDraftSaveData({ historyLimit })));
+        return true;
+      } catch (error) {
+        if (error.name !== "QuotaExceededError" && error.name !== "NS_ERROR_DOM_QUOTA_REACHED") break;
+      }
+    }
+  } catch (error) { /* The browser may deny access to the storage object itself. */ }
+  return false;
+}
+
+function flushDraftAutosave(event) {
+  if (isDraftAutosaveSuspended || !draftNeedsAutosave) return;
+  window.clearTimeout(draftAutosaveTimeoutId);
+  draftAutosaveTimeoutId = null;
+  flushScheduledDraftHistoryCommit();
+  persistActiveDraftName();
+  const key = getDraftAutosaveStorageKey();
+  if (tryDraftAutosave("localStorage", key)) {
+    try { window.sessionStorage.removeItem(key); } catch (error) { /* Storage may be disabled. */ }
+    showDraftAutosaveNotice();
+  } else if (tryDraftAutosave("sessionStorage", key)) {
+    showDraftAutosaveNotice(tabRecoveryNotice);
+  } else {
+    showDraftAutosaveNotice("Autosave failed. Use Save to download your draft before refreshing or closing this tab.");
+    if (event?.type === "beforeunload") {
+      event.preventDefault();
+      event.returnValue = true;
+    }
     return;
   }
-
-  const historyLimits = [Infinity, 80, 40, 20, 10, 3, 1, 0];
-
-  for (const historyLimit of historyLimits) {
-    try {
-      window.localStorage.setItem(
-        getDraftAutosaveStorageKey(),
-        JSON.stringify(buildDraftSaveData({ historyLimit }))
-      );
-      return;
-    } catch (error) {
-      // Try again with less undo history before giving up on autosave entirely.
-    }
-  }
+  draftNeedsAutosave = false;
 }
 
 function scheduleDraftAutosave() {
@@ -3368,22 +3435,9 @@ function scheduleDraftAutosave() {
     return;
   }
 
+  draftNeedsAutosave = true;
   window.clearTimeout(draftAutosaveTimeoutId);
-  draftAutosaveTimeoutId = window.setTimeout(() => {
-    draftAutosaveTimeoutId = null;
-    saveDraftToLocalStorage();
-  }, draftAutosaveDelayMs);
-}
-
-function clearPersistedDraftData() {
-  window.clearTimeout(draftAutosaveTimeoutId);
-  draftAutosaveTimeoutId = null;
-
-  try {
-    window.localStorage.removeItem(getDraftAutosaveStorageKey());
-  } catch (error) {
-    // Ignore storage failures so drafting can continue uninterrupted.
-  }
+  draftAutosaveTimeoutId = window.setTimeout(flushDraftAutosave, draftAutosaveDelayMs);
 }
 
 function getDraftSuggestedFilename(includeTime = false) {
@@ -4191,25 +4245,23 @@ function handleDraftFileChange(event) {
 }
 
 function restorePersistedDraftData() {
-  let raw = null;
-
+  const namedKey = getDraftAutosaveStorageKey();
+  isDraftAutosaveSuspended = true;
+  isDraftHistorySuspended = true;
   try {
-    raw = window.localStorage.getItem(getDraftAutosaveStorageKey());
-  } catch (error) {
-    return false;
-  }
-
-  if (!raw) {
-    return false;
-  }
-
-  try {
-    isDraftAutosaveSuspended = true;
-    isDraftHistorySuspended = true;
-    applyLoadedDraftData(JSON.parse(raw));
-    return true;
-  } catch (error) {
-    clearPersistedDraftData();
+    // A tab recovery snapshot may be newer than a previous successful named save.
+    for (const store of ["sessionStorage", "localStorage"]) {
+      let raw;
+      try { raw = window[store].getItem(namedKey); } catch (error) { continue; }
+      if (!raw) continue;
+      try {
+        applyLoadedDraftData(JSON.parse(raw));
+        showDraftAutosaveNotice(store === "sessionStorage" ? tabRecoveryNotice : "");
+        return true;
+      } catch (error) {
+        showDraftAutosaveNotice("Could not restore the saved draft. Its stored copy has been kept.");
+      }
+    }
     return false;
   } finally {
     isDraftAutosaveSuspended = false;
@@ -9326,6 +9378,7 @@ document.getElementById("drawdown-render-style").addEventListener("change", even
   setDraftRenderStyle(event.target.value);
 });
 
+document.getElementById("draft-name").addEventListener("input", () => { draftNeedsAutosave = true; });
 document.getElementById("draft-name").addEventListener("change", event => {
   setDraftName(event.target.value);
   scheduleDraftAutosave();
@@ -9333,6 +9386,8 @@ document.getElementById("draft-name").addEventListener("change", event => {
 
 document.addEventListener("keydown", handleDraftHistoryShortcut);
 document.addEventListener("keydown", handleDraftLineSkipKeyDown);
+document.addEventListener("keydown", handleDraftEditKey);
+document.addEventListener("keyup", handleDraftEditKey);
 document.addEventListener("keyup", handleDraftLineSkipKeyUp);
 
 document.getElementById("draft-file-input").addEventListener("change", handleDraftFileChange);
@@ -9400,6 +9455,7 @@ let draftLineDragState = null;
 let draftLinePreviewCells = [];
 let draftLineSuppressedCells = [];
 let shouldSuppressDraftCellClick = false;
+const heldDraftEditKeys = new Set();
 let activeDraftLineSkipKey = null;
 let activeDraftLineSkipKeys = new Set();
 let draftPinchPointers = new Map();
@@ -10227,6 +10283,7 @@ window.addEventListener("pointermove", handleDraftPinchPointerMove, { passive: f
 window.addEventListener("pointerup", handleDraftPinchPointerEnd);
 window.addEventListener("pointercancel", handleDraftPinchPointerEnd);
 window.addEventListener("blur", () => {
+  heldDraftEditKeys.clear();
   activeDraftLineSkipKeys.clear();
   activeDraftLineSkipKey = null;
   updateDraftLinePreviewFromState();
@@ -10469,14 +10526,6 @@ function getPickColorId(pickIndex) {
   return null;
 }
 
-function setPickColor(pickIndex, colorId) {
-  for (let treadle = 0; treadle < treadles; treadle++) {
-    if (treadling[pickIndex]?.[treadle]) {
-      treadling[pickIndex][treadle] = colorId;
-    }
-  }
-}
-
 function getDraftLineTargetFromCell(cell) {
   const grid = cell?.dataset?.draftGrid;
 
@@ -10518,6 +10567,19 @@ function updateDraftLinePreviewFromState() {
   if (draftLineDragState?.lastEndTarget) {
     updateDraftLinePreview(draftLineDragState.lastEndTarget);
   }
+}
+
+function handleDraftEditKey(event) {
+  const key = event.key.toLowerCase();
+  if (key !== "u" && key !== "c") return;
+
+  if (event.type === "keydown") {
+    if (event.repeat || event.ctrlKey || event.metaKey || event.altKey || isTextEditingShortcutTarget(event.target)) return;
+    heldDraftEditKeys.add(key);
+  } else {
+    heldDraftEditKeys.delete(key);
+  }
+  updateDraftLinePreviewFromState();
 }
 
 function handleDraftLineSkipKeyDown(event) {
@@ -10576,29 +10638,29 @@ function getDraftLineTargetCoordinates(target) {
   return { x: target.treadleIndex, y: target.pickIndex };
 }
 
-function getThreadingLineCells(startTarget, endTarget) {
-  const start = getDraftLineTargetCoordinates(startTarget);
-  const end = getDraftLineTargetCoordinates(endTarget);
-
-  if (start.x === end.x) {
-    return [{ shaftIndex: end.y, warpIndex: start.x }];
-  }
-
+function getDraftLineCellsByYarn(start, end, skipCount) {
+  const isWarp = start.grid === "threading";
+  const axis = isWarp ? "warpIndex" : "pickIndex";
+  const assignment = isWarp ? "shaftIndex" : "treadleIndex";
+  const distance = end[axis] - start[axis];
   const cells = [];
-  const step = start.x < end.x ? 1 : -1;
-  const deltaX = end.x - start.x;
-  const deltaY = end.y - start.y;
 
-  for (let warpIndex = start.x; ; warpIndex += step) {
-    const progress = (warpIndex - start.x) / deltaX;
-    const shaftIndex = Math.max(0, Math.min(shafts - 1, Math.round(start.y + deltaY * progress)));
-    cells.push({ shaftIndex, warpIndex });
-
-    if (warpIndex === end.x) {
-      break;
+  for (let offset = 0; offset <= Math.abs(distance); offset += skipCount + 1) {
+    const index = start[axis] + Math.sign(distance) * offset;
+    if (heldDraftEditKeys.has("c")) {
+      // Recolor the yarn wherever this end or pick is already assigned.
+      const count = isWarp ? shafts : treadles;
+      for (let n = 0; n < count; n++) {
+        if (isWarp ? threading[n][index] : treadling[index][n]) {
+          cells.push({ [axis]: index, [assignment]: n });
+        }
+      }
+    } else {
+      const fraction = distance ? offset / Math.abs(distance) : 1;
+      const n = Math.round(start[assignment] + (end[assignment] - start[assignment]) * fraction);
+      cells.push({ [axis]: index, [assignment]: n });
     }
   }
-
   return cells;
 }
 
@@ -10626,17 +10688,13 @@ function filterDraftLineCellsForSkip(startTarget, cells, skipCount = getActiveDr
 }
 
 function getDraftLineCells(startTarget, endTarget, skipCount = getActiveDraftLineSkipCount()) {
-  let cells;
-
-  if (startTarget.grid === "threading") {
-    cells = getThreadingLineCells(startTarget, endTarget);
-    return filterDraftLineCellsForSkip(startTarget, cells, skipCount);
+  if (startTarget.grid === "threading" || heldDraftEditKeys.size) {
+    return getDraftLineCellsByYarn(startTarget, endTarget, skipCount);
   }
 
   const start = getDraftLineTargetCoordinates(startTarget);
   const end = getDraftLineTargetCoordinates(endTarget);
-  cells = [];
-  const seen = new Set();
+  const cells = [];
   let x = start.x;
   let y = start.y;
   const dx = Math.abs(end.x - start.x);
@@ -10646,14 +10704,7 @@ function getDraftLineCells(startTarget, endTarget, skipCount = getActiveDraftLin
   let error = dx + dy;
 
   while (true) {
-    const key = `${x},${y}`;
-
-    if (!seen.has(key)) {
-      seen.add(key);
-      cells.push(startTarget.grid === "threading"
-        ? { shaftIndex: y, warpIndex: x }
-        : { pickIndex: y, treadleIndex: x });
-    }
+    cells.push({ pickIndex: y, treadleIndex: x });
 
     if (x === end.x && y === end.y) {
       break;
@@ -10727,7 +10778,7 @@ function updateDraftLinePreview(endTarget) {
 
   const lineCells = getDraftLineCells(draftLineDragState.startTarget, endTarget);
 
-  if (draftLineDragState.startTarget.grid === "threading") {
+  if (draftLineDragState.startTarget.grid === "threading" && !heldDraftEditKeys.has("c")) {
     suppressNonPreviewThreadingCells(lineCells);
   }
 
@@ -10759,7 +10810,7 @@ function consumeDraftLineCellClick(event) {
   return true;
 }
 
-function applyThreadingLine(startTarget, endTarget) {
+function applyThreadingLine(startTarget, endTarget, toggle) {
   const colorId = getSelectedPatternColorId();
 
   if (!colorId) {
@@ -10769,6 +10820,7 @@ function applyThreadingLine(startTarget, endTarget) {
   const renderStyle = getDraftRenderStyle();
   const previousColumnWidths = getDrawdownColumnWidthsForRender(renderStyle);
   const affectedColumns = new Set();
+  const colorOnly = heldDraftEditKeys.has("c");
   let changed = false;
 
   getDraftLineCells(startTarget, endTarget).forEach(({ shaftIndex, warpIndex }) => {
@@ -10776,12 +10828,19 @@ function applyThreadingLine(startTarget, endTarget) {
       return;
     }
 
-    for (let nextShaftIndex = 0; nextShaftIndex < shafts; nextShaftIndex++) {
-      const nextValue = nextShaftIndex === shaftIndex ? colorId : 0;
-
-      if (threading[nextShaftIndex][warpIndex] !== nextValue) {
-        threading[nextShaftIndex][warpIndex] = nextValue;
-        changed = true;
+    const previous = threading[shaftIndex][warpIndex];
+    if (colorOnly || (toggle && previous === colorId)) {
+      const next = colorOnly ? colorId : 0;
+      if (previous === next) return;
+      threading[shaftIndex][warpIndex] = next;
+      changed = true;
+    } else {
+      for (let shaft = 0; shaft < shafts; shaft++) {
+        const next = shaft === shaftIndex ? colorId : 0;
+        if (threading[shaft][warpIndex] !== next) {
+          threading[shaft][warpIndex] = next;
+          changed = true;
+        }
       }
     }
 
@@ -10810,7 +10869,7 @@ function applyThreadingLine(startTarget, endTarget) {
   return true;
 }
 
-function applyTreadlingLine(startTarget, endTarget) {
+function applyTreadlingLine(startTarget, endTarget, toggle) {
   const colorId = getSelectedPatternColorId();
 
   if (!colorId) {
@@ -10820,6 +10879,8 @@ function applyTreadlingLine(startTarget, endTarget) {
   const renderStyle = getDraftRenderStyle();
   const previousRowHeights = getDrawdownRowHeightsForRender(renderStyle);
   const affectedRows = new Set();
+  const colorOnly = heldDraftEditKeys.has("c");
+  const unique = heldDraftEditKeys.has("u");
   let changed = false;
 
   getDraftLineCells(startTarget, endTarget).forEach(({ pickIndex, treadleIndex }) => {
@@ -10827,16 +10888,23 @@ function applyTreadlingLine(startTarget, endTarget) {
       return;
     }
 
-    for (let nextTreadleIndex = 0; nextTreadleIndex < treadles; nextTreadleIndex++) {
-      if (treadling[pickIndex][nextTreadleIndex] && treadling[pickIndex][nextTreadleIndex] !== colorId) {
-        treadling[pickIndex][nextTreadleIndex] = colorId;
-        changed = true;
-      }
-    }
-
-    if (treadling[pickIndex][treadleIndex] !== colorId) {
-      treadling[pickIndex][treadleIndex] = colorId;
+    const row = treadling[pickIndex];
+    if (colorOnly) {
+      if (row[treadleIndex] === colorId) return;
+      row[treadleIndex] = colorId;
       changed = true;
+    } else if (toggle && !unique && row[treadleIndex] === colorId) {
+      row[treadleIndex] = 0;
+      changed = true;
+    } else {
+      for (let t = 0; t < treadles; t++) {
+        const pressed = t === treadleIndex || (!unique && row[t]);
+        const next = pressed ? colorId : 0;
+        if (row[t] !== next) {
+          row[t] = next;
+          changed = true;
+        }
+      }
     }
 
     affectedRows.add(pickIndex);
@@ -10863,14 +10931,14 @@ function applyTreadlingLine(startTarget, endTarget) {
   return true;
 }
 
-function applyDraftLineDrag(startTarget, endTarget) {
+function applyDraftLine(startTarget, endTarget, toggle = false) {
   if (!startTarget || !endTarget || startTarget.grid !== endTarget.grid) {
     return false;
   }
 
   return startTarget.grid === "threading"
-    ? applyThreadingLine(startTarget, endTarget)
-    : applyTreadlingLine(startTarget, endTarget);
+    ? applyThreadingLine(startTarget, endTarget, toggle)
+    : applyTreadlingLine(startTarget, endTarget, toggle);
 }
 
 function beginDraftLineDrag(event, target) {
@@ -10926,7 +10994,7 @@ function endDraftLineDrag(event) {
 
   event.preventDefault();
   suppressNextDraftCellClick();
-  applyDraftLineDrag(state.startTarget, endTarget);
+  applyDraftLine(state.startTarget, endTarget);
 }
 
 function cancelDraftLineDrag(event) {
@@ -10949,6 +11017,9 @@ function bindDraftLineCell(button, target) {
     button.dataset.treadleIndex = String(target.treadleIndex);
   }
 
+  button.onclick = event => {
+    if (!consumeDraftLineCellClick(event)) applyDraftLine(target, target, true);
+  };
   button.addEventListener("pointerdown", event => beginDraftLineDrag(event, target));
   button.addEventListener("pointermove", updateDraftLineDrag);
   button.addEventListener("pointerup", endDraftLineDrag);
@@ -11990,35 +12061,6 @@ function renderThreading() {
       setElementSize(b, columnWidths[i], draftCellSize);
       bindDraftLineCell(b, { grid: "threading", shaftIndex: s, warpIndex: i });
 
-      b.onclick = event => {
-        if (consumeDraftLineCellClick(event)) {
-          return;
-        }
-
-        const renderStyle = getDraftRenderStyle();
-        const previousColumnWidths = getDrawdownColumnWidthsForRender(renderStyle);
-        const selectedColorId = getSelectedPatternColorId();
-        if (threading[s][i] === selectedColorId) {
-          threading[s][i] = 0;
-        } else {
-          for (let k = 0; k < shafts; k++) threading[k][i] = 0;
-          threading[s][i] = selectedColorId;
-        }
-        const nextColumnWidths = getDrawdownColumnWidthsForRender(renderStyle);
-
-        if (
-          !haveTrackSizesChanged(previousColumnWidths, nextColumnWidths) &&
-          patchThreadingColumn(i) &&
-          patchDrawdownColumn(i, renderStyle)
-        ) {
-          renderHeddleCount();
-          finishLocalDraftPatch();
-          return;
-        }
-
-        renderAll();
-      };
-
       div.appendChild(b);
     }
   }
@@ -12039,6 +12081,7 @@ function renderTieup() {
       }
 
       b.onclick = () => {
+        if (heldDraftEditKeys.has("c")) return;
         const renderStyle = getDraftRenderStyle();
         tieup[t][s] = tieup[t][s] ? 0 : 1;
 
@@ -12068,34 +12111,6 @@ function renderTreadling() {
       styleCell(b, treadling[j][t]);
       setElementSize(b, draftCellSize, rowHeights[j]);
       bindDraftLineCell(b, { grid: "treadling", pickIndex: j, treadleIndex: t });
-
-      b.onclick = event => {
-        if (consumeDraftLineCellClick(event)) {
-          return;
-        }
-
-        const renderStyle = getDraftRenderStyle();
-        const previousRowHeights = getDrawdownRowHeightsForRender(renderStyle);
-        const selectedColorId = getSelectedPatternColorId();
-        if (treadling[j][t] === selectedColorId) {
-          treadling[j][t] = 0;
-        } else {
-          treadling[j][t] = selectedColorId;
-          setPickColor(j, selectedColorId);
-        }
-        const nextRowHeights = getDrawdownRowHeightsForRender(renderStyle);
-
-        if (
-          !haveTrackSizesChanged(previousRowHeights, nextRowHeights) &&
-          patchTreadlingRow(j) &&
-          patchDrawdownRow(j, renderStyle)
-        ) {
-          finishLocalDraftPatch();
-          return;
-        }
-
-        renderAll();
-      };
 
       div.appendChild(b);
     }
@@ -12466,12 +12481,18 @@ applyDraftZoom();
 setDraftName(restoreActiveDraftName());
 
 if (!consumeCrossEditorTransferIntoDraft() && !restorePersistedDraftData()) {
+  isDraftAutosaveSuspended = true;
   loadDefaultHoundstoothDraft();
   resetDraftHistory();
+  isDraftAutosaveSuspended = false;
 } else {
   updateDraftHistoryUI();
 }
-window.addEventListener("beforeunload", saveDraftToLocalStorage);
+window.addEventListener("beforeunload", flushDraftAutosave);
+window.addEventListener("pagehide", flushDraftAutosave);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") flushDraftAutosave();
+});
 </script>
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
