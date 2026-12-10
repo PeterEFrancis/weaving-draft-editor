@@ -20,6 +20,14 @@ function installClothSimulation(root) {
     return low;
   }
 
+  // Distance between the segment bounding boxes is a lower bound on their separation.
+  function boundsApart(a, b, c, d, distance) {
+    const x = Math.max(0, Math.min(a.x, b.x) - Math.max(c.x, d.x), Math.min(c.x, d.x) - Math.max(a.x, b.x));
+    const y = Math.max(0, Math.min(a.y, b.y) - Math.max(c.y, d.y), Math.min(c.y, d.y) - Math.max(a.y, b.y));
+    const z = Math.max(0, Math.min(a.z, b.z) - Math.max(c.z, d.z), Math.min(c.z, d.z) - Math.max(a.z, b.z));
+    return x * x + y * y + z * z > distance * distance + 1e-12;
+  }
+
   class ClothSimulation {
     constructor(draft, { diameter = .38, stretch = .05, bending = .2, friction = 0, tensionRatio = 1, warpTension, weftTension, warpEnds = 'connected', weftEnds = 'connected', yarns } = {}) {
       if (!draft.length || !draft[0].length || draft.some(row => row.length !== draft[0].length)) {
@@ -70,14 +78,17 @@ function installClothSimulation(root) {
       this.crossings = [];
       this.edges = [];
       this.contactPairs = [];
+      this.cleanupIndices = [];
       this.contactSkin = .25;
       this.released = false;
       this.elapsed = 0;
       this.motion = 0;
       const sample = draft.map(row => row.map(Boolean));
       const warp = [], weft = [];
+      const profiles = { warp: new Map(), weft: new Map() };
+      const repeatedYarns = new Map();
       const addNode = (x, y, z, pinned = false) => {
-        const node = { x, y, z, px: x, py: y, pz: z, pinned, home: { x, y, z } };
+        const node = { x, y, z, px: x, py: y, pz: z, pinned, home: { x, y, z }, cleanupDegree: 0 };
         this.nodes.push(node);
         return node;
       };
@@ -87,7 +98,7 @@ function installClothSimulation(root) {
         for (let k = 1; k < nodes.length; k++) {
           const a = nodes[k - 1], b = nodes[k];
           const edgeDiameter = yarn.nodeDiameters ? Math.max(yarn.nodeDiameters[k - 1], yarn.nodeDiameters[k]) : yarn.diameter;
-          const edge = { a, b, yarn, index: k - 1, radius: edgeDiameter / 2, lambda: 0, length: Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z) / (1 + yarn.stretch) };
+          const edge = { a, b, yarn, index: k - 1, radius: edgeDiameter / 2, lambda: 0, length: 0 };
           yarn.edges.push(edge);
           this.edges.push(edge);
         }
@@ -96,20 +107,29 @@ function installClothSimulation(root) {
       const addChain = (kind, index, count, signs) => {
         const nodes = [], crossings = [], segments = this.segmentsPerCrossing;
         const material = materials[kind][index], opposing = materials[kind === 'warp' ? 'weft' : 'warp'];
-        for (let k = 0; k <= (count - 1) * segments; k++) {
-          const coordinate = k / segments, cell = Math.min(count - 2, Math.floor(coordinate)), t = coordinate - cell;
-          const x = (kind === 'warp' ? index : coordinate) - (this.cols - 1) / 2;
-          const y = (kind === 'warp' ? coordinate : index) - (this.rows - 1) / 2;
+        // All strands of one family meet the same sequence of opposing diameters.
+        const key = material.diameter + ':' + signs.join('');
+        const source = profiles[kind].get(key);
+        const heightAt = coordinate => {
+          const cell = Math.min(count - 2, Math.floor(coordinate)), t = coordinate - cell;
           // Finite-radius yarn needs a rounded, deeper crimp than a triangle
           // whose centreline barely clears the opposing crossing particle.
           const blend = t * t * (3 - 2 * t);
-          const z = uniformDiameter ? (signs[cell] * (1 - blend) + signs[cell + 1] * blend) * this.diameter * .65 :
+          return uniformDiameter ? (signs[cell] * (1 - blend) + signs[cell + 1] * blend) * this.diameter * .65 :
             (signs[cell] * (material.diameter + opposing[cell].diameter) * (1 - blend) + signs[cell + 1] * (material.diameter + opposing[cell + 1].diameter) * blend) * .325;
+        };
+        for (let k = 0; k <= (count - 1) * segments; k++) {
+          const coordinate = k / segments;
+          const x = (kind === 'warp' ? index : coordinate) - (this.cols - 1) / 2;
+          const y = (kind === 'warp' ? coordinate : index) - (this.rows - 1) / 2;
+          const z = source ? source.nodes[k].home.z : heightAt(coordinate);
           const node = addNode(x, y, z, k === 0 || k === (count - 1) * segments);
           nodes.push(node);
           if (k % segments === 0) crossings.push(node);
         }
         crossings.yarn = addYarn(kind, nodes, material);
+        if (source) repeatedYarns.set(crossings.yarn, source);
+        else profiles[kind].set(key, crossings.yarn);
         return crossings;
       };
       for (let col = 0; col < this.cols; col++) warp.push(addChain('warp', col, this.rows, sample.map(row => row[col] ? 1 : -1)));
@@ -177,8 +197,8 @@ function installClothSimulation(root) {
       finishEnds('warp', warp, this.rows, this.warpEnds);
       this.contactPositions = new Float64Array(this.nodes.length * 3);
       this.contactBounds = new Float64Array(this.edges.length * 6);
-      // Reuse a compact pair set for small samples; bound its storage to 8 MiB.
-      this.contactSeen = this.edges.length <= 8192 ? new Uint32Array(Math.ceil(this.edges.length ** 2 / 32)) : null;
+      this.segmentBounds = new Float64Array(this.edges.length * 6);
+      this.contactSeen = new Uint32Array(this.edges.length);
       this.contactsDirty = true;
       this.warpYarns = warp.map(chain => chain.yarn);
       this.weftYarns = weft.map(chain => chain.yarn);
@@ -188,6 +208,18 @@ function installClothSimulation(root) {
       // Equal material intervals let crimp migrate along a yarn instead of
       // recording every initial over/under bend as a permanently short segment.
       for (const yarn of this.yarns) {
+        const source = repeatedYarns.get(yarn);
+        if (source) {
+          // The first strand has already been resampled. Copy its profile;
+          // each strand keeps its transverse position and its own particles.
+          const axis = yarn.kind === 'warp' ? 'y' : 'x';
+          for (let i = 1; i < yarn.nodes.length - 1; i++) {
+            yarn.nodes[i][axis] = source.nodes[i][axis];
+            yarn.nodes[i].z = source.nodes[i].z;
+          }
+          for (const edge of yarn.edges) edge.length = source.edges[0].length;
+          continue;
+        }
         const positions = yarn.nodes.map(node => ({ x: node.x, y: node.y, z: node.z }));
         const cumulative = [0];
         for (let i = 1; i < positions.length; i++) cumulative.push(cumulative[i - 1] + Math.hypot(positions[i].x - positions[i - 1].x, positions[i].y - positions[i - 1].y, positions[i].z - positions[i - 1].z));
@@ -306,17 +338,19 @@ function installClothSimulation(root) {
     }
 
     _refreshContacts() {
-      const skin = this.contactSkin, size = this.diameter + skin, grid = new Map(), seen = this.contactSeen, count = this.edges.length;
-      const seenPairs = seen ? null : new Set();
-      if (seen) seen.fill(0);
+      const skin = this.contactSkin, size = this.diameter + skin, seen = this.contactSeen, count = this.edges.length;
+      seen.fill(0);
       this.contactPairs.length = 0;
-      const closest = {}, bounds = this.contactBounds;
+      const closest = {}, bounds = this.contactBounds, segments = this.segmentBounds;
       let lowX = Infinity, lowY = Infinity, lowZ = Infinity, highX = -Infinity, highY = -Infinity, highZ = -Infinity;
       for (let i = 0; i < count; i++) {
         const edge = this.edges[i], { a, b } = edge, radius = edge.radius + skin / 2, offset = i * 6;
-        const minX = Math.floor((Math.min(a.x, b.x) - radius) / size), maxX = Math.floor((Math.max(a.x, b.x) + radius) / size);
-        const minY = Math.floor((Math.min(a.y, b.y) - radius) / size), maxY = Math.floor((Math.max(a.y, b.y) + radius) / size);
-        const minZ = Math.floor((Math.min(a.z, b.z) - radius) / size), maxZ = Math.floor((Math.max(a.z, b.z) + radius) / size);
+        segments[offset] = Math.min(a.x, b.x); segments[offset + 1] = Math.max(a.x, b.x);
+        segments[offset + 2] = Math.min(a.y, b.y); segments[offset + 3] = Math.max(a.y, b.y);
+        segments[offset + 4] = Math.min(a.z, b.z); segments[offset + 5] = Math.max(a.z, b.z);
+        const minX = Math.floor((segments[offset] - radius) / size), maxX = Math.floor((segments[offset + 1] + radius) / size);
+        const minY = Math.floor((segments[offset + 2] - radius) / size), maxY = Math.floor((segments[offset + 3] + radius) / size);
+        const minZ = Math.floor((segments[offset + 4] - radius) / size), maxZ = Math.floor((segments[offset + 5] + radius) / size);
         bounds[offset] = minX; bounds[offset + 1] = maxX;
         bounds[offset + 2] = minY; bounds[offset + 3] = maxY;
         bounds[offset + 4] = minZ; bounds[offset + 5] = maxZ;
@@ -327,26 +361,32 @@ function installClothSimulation(root) {
       // Integer cell indices avoid allocating a string on every grid visit.
       // Keep a string fallback if an unusually large grid exceeds exact integers.
       const depth = highZ - lowZ + 1, plane = (highY - lowY + 1) * depth;
-      const numericKeys = Number.isSafeInteger((highX - lowX + 1) * plane);
+      const cellCount = (highX - lowX + 1) * plane, numericKeys = Number.isSafeInteger(cellCount);
+      // Direct indexing for compact grids, sparse buckets for widely separated yarns.
+      const cells = cellCount > 0 && cellCount <= count * 16 ? new Array(cellCount) : null;
+      const grid = cells ? null : new Map();
       for (let i = 0; i < count; i++) {
         const edge = this.edges[i], offset = i * 6;
         const minX = bounds[offset], maxX = bounds[offset + 1], minY = bounds[offset + 2], maxY = bounds[offset + 3], minZ = bounds[offset + 4], maxZ = bounds[offset + 5];
         for (let x = minX; x <= maxX; x++) for (let y = minY; y <= maxY; y++) for (let z = minZ; z <= maxZ; z++) {
           const key = numericKeys ? (x - lowX) * plane + (y - lowY) * depth + z - lowZ : `${x},${y},${z}`;
-          let bucket = grid.get(key);
+          let bucket = cells ? (cells[key] ??= []) : grid.get(key);
           if (!bucket) { bucket = []; grid.set(key, bucket); }
           for (const j of bucket) {
-            const other = this.edges[j], pair = j * count + i;
-            if (seen) {
-              const word = pair >>> 5, mask = 1 << (pair & 31);
-              if (seen[word] & mask) continue;
-              seen[word] |= mask;
-            } else {
-              if (seenPairs.has(pair)) continue;
-              seenPairs.add(pair);
-            }
+            // Multiple cells can report j while visiting i. Only that visit
+            // needs to be remembered, so storage grows linearly with edges.
+            if (seen[j] === i + 1) continue;
+            seen[j] = i + 1;
+            const other = this.edges[j];
             if (this._joined(edge, other)) continue;
             const radiusSum = edge.radius + other.radius + skin;
+            // Sharing a grid cell can still leave a diagonal gap wider than
+            // the whole search margin. Bounds stay fixed throughout this rebuild.
+            const k = j * 6;
+            const dx = Math.max(0, segments[offset] - segments[k + 1], segments[k] - segments[offset + 1]);
+            const dy = Math.max(0, segments[offset + 2] - segments[k + 3], segments[k + 2] - segments[offset + 3]);
+            const dz = Math.max(0, segments[offset + 4] - segments[k + 5], segments[k + 4] - segments[offset + 5]);
+            if (dx * dx + dy * dy + dz * dz > radiusSum * radiusSum + 1e-12) continue;
             if (this._closest(edge, other, closest) < radiusSum * radiusSum) this.contactPairs.push([edge, other]);
           }
           bucket.push(i);
@@ -387,22 +427,29 @@ function installClothSimulation(root) {
       if (wd) { d.x += dx * t; d.y += dy * t; d.z += dz * t; }
     }
 
-    _contact() {
+    _contact(shortlist) {
       const threshold = this.contactSkin * this.contactSkin / 4;
       let refresh = this.contactsDirty;
-      for (let i = 0; !refresh && i < this.nodes.length; i++) {
+      for (let i = 0; !refresh && !shortlist?.insideGrid && i < this.nodes.length; i++) {
         const node = this.nodes[i];
         const dx = node.x - this.contactPositions[i * 3], dy = node.y - this.contactPositions[i * 3 + 1], dz = node.z - this.contactPositions[i * 3 + 2];
         refresh = dx * dx + dy * dy + dz * dz > threshold;
       }
-      if (refresh) this._refreshContacts();
+      if (refresh) {
+        this._refreshContacts();
+        if (shortlist) shortlist.valid = false;
+      }
       const closest = {};
-      for (let i = 0; i < this.contactPairs.length; i++) {
-        const pair = this.contactPairs[i], first = pair[0], second = pair[1];
+      let indices = shortlist?.valid ? this.cleanupIndices : null;
+      let count = indices ? indices.length : this.contactPairs.length, largestMove = 0;
+      for (let i = 0; i < count; i++) {
+        const index = indices ? indices[i] : i;
+        const pair = this.contactPairs[index], first = pair[0], second = pair[1];
         const diameter = first.radius + second.radius;
+        const a = first.a, b = first.b, c = second.a, d = second.b;
+        if (boundsApart(a, b, c, d, diameter)) continue;
         const distance2 = this._closest(first, second, closest);
         if (distance2 >= diameter * diameter) continue;
-        const a = first.a, b = first.b, c = second.a, d = second.b;
         const s = closest.s, t = closest.t, u = 1 - s, v = 1 - t;
         const wa = (a.pinned ? 0 : a.inverseMass ?? 1), wb = (b.pinned ? 0 : b.inverseMass ?? 1), wc = (c.pinned ? 0 : c.inverseMass ?? 1), wd = (d.pinned ? 0 : d.inverseMass ?? 1);
         const weight = wa * u * u + wb * s * s + wc * v * v + wd * t * t;
@@ -420,6 +467,16 @@ function installClothSimulation(root) {
         }
         const maximumWeight = Math.max(wa * u, wb * s, wc * v, wd * t);
         const separation = Math.min(diameter - distance, this.minimumDiameter * .1 * weight / maximumWeight);
+        if (indices) {
+          // Bound both the normal push and the tangential slip from _friction.
+          const move = (separation * maximumWeight + this.friction * (diameter - distance)) / weight + 1e-12;
+          largestMove = Math.max(largestMove, move);
+          if (move > shortlist.remainingMove) {
+            // This correction can wake a later pair. Resume in original order.
+            indices = null; shortlist.valid = false;
+            i = index; count = this.contactPairs.length;
+          }
+        }
         const correction = separation / (normalLength * weight);
         const dx = closest.x * correction, dy = closest.y * correction, dz = closest.z * correction;
         if (wa) { a.x += dx * wa * u; a.y += dy * wa * u; a.z += dz * wa * u; }
@@ -428,6 +485,31 @@ function installClothSimulation(root) {
         if (wd) { d.x -= dx * wd * t; d.y -= dy * wd * t; d.z -= dz * wd * t; }
         this._friction(a, b, c, d, s, t, closest.x / normalLength, closest.y / normalLength, closest.z / normalLength, diameter - distance);
       }
+      if (indices) shortlist.remainingMove -= largestMove;
+    }
+
+    _cleanupContacts() {
+      const margin = this.minimumDiameter / 16, gridMargin = this.contactSkin / 2 - margin;
+      let maxTravel2 = 0, maxDegree = 0;
+      for (let i = 0; i < this.nodes.length; i++) {
+        const node = this.nodes[i], k = i * 3;
+        node.cleanupDegree = 0;
+        const dx = node.x - this.contactPositions[k], dy = node.y - this.contactPositions[k + 1], dz = node.z - this.contactPositions[k + 2];
+        maxTravel2 = Math.max(maxTravel2, dx * dx + dy * dy + dz * dz);
+      }
+      this.cleanupIndices.length = 0;
+      for (let i = 0; i < this.contactPairs.length; i++) {
+        const [first, second] = this.contactPairs[i];
+        const a = first.a, b = first.b, c = second.a, d = second.b;
+        if (boundsApart(a, b, c, d, first.radius + second.radius + 2 * margin)) continue;
+        this.cleanupIndices.push(i);
+        maxDegree = Math.max(maxDegree, ++a.cleanupDegree, ++b.cleanupDegree, ++c.cleanupDegree, ++d.cleanupDegree);
+      }
+      // An omitted pair cannot touch until an endpoint moves by the margin.
+      // A node moves at most maxDegree times per sweep, each by at most largestMove.
+      const shortlist = { valid: true, remainingMove: margin * .99 / Math.max(1, maxDegree),
+        insideGrid: gridMargin > 0 && maxTravel2 < gridMargin * gridMargin };
+      for (let k = 0; k < 16; k++) this._contact(shortlist.valid ? shortlist : null);
     }
 
     _locateCrossing(crossing, radius = 3, warpIndex = crossing.wi, weftIndex = crossing.fi) {
@@ -573,7 +655,7 @@ function installClothSimulation(root) {
         for (const edge of this.edges) edge.lambda = 0;
         for (let k = 0; k < 8; k++) this._project(this.bending * .012 * h * 120, h);
         // Collision cleanup has no draft ties or planar ordering constraints.
-        for (let k = 0; k < 16; k++) this._contact();
+        this._cleanupContacts();
         // A world-fixed frame supplies the reference when any ends are held.
         // Recentring those samples would move the anchors off the loom.
         let dx = 0, dy = 0, dz = 0;

@@ -113,6 +113,26 @@ test('remote sections of one yarn collide without repelling adjacent sections', 
   assert.deepEqual([adjacent.b.x, adjacent.b.y, adjacent.b.z], [1.5, 0, 0], 'local adjacency must not generate spurious repulsion');
 });
 
+test('compressed yarns that move beyond the cleanup margin match a full search on every sweep', () => {
+  const draft = Array.from({ length: 4 }, (_, r) => Array.from({ length: 4 }, (_, c) => (r + c) % 2));
+  const compressed = () => {
+    const cloth = new ClothSimulation(draft, { friction: .7 });
+    cloth.release();
+    for (const node of cloth.nodes) node.z *= .25;
+    cloth._refreshContacts();
+    return cloth;
+  };
+  const actual = compressed(), reference = compressed();
+  const positions = cloth => cloth.nodes.map(({ x, y, z }) => [x, y, z]);
+  const contact = actual._contact.bind(actual);
+  actual._contact = shortlist => {
+    contact(shortlist);
+    reference._contact();
+    assert.deepEqual(positions(actual), positions(reference));
+  };
+  actual._cleanupContacts();
+});
+
 test('contact friction resists loaded slip while preserving common motion and momentum', () => {
   const cloth = new ClothSimulation([[true, false], [false, true]], { friction: 1 });
   cloth.release();
