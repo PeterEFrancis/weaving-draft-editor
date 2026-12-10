@@ -3947,9 +3947,41 @@ function clearCrossEditorTransferQuery() {
   window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
 }
 
+function openClothSimulatorWithoutStorage(payload) {
+  const token = createCrossEditorTransferToken();
+  const opened = window.open(`simulation.html?draftChannel=${encodeURIComponent(token)}`, "_blank");
+  if (!opened) {
+    window.alert("Your browser blocked the new tab.");
+    return;
+  }
+
+  // Only the simulator tab we opened can claim this draft, once, on its own port.
+  const deliver = event => {
+    const sameOrigin = event.origin === window.location.origin ||
+      (window.location.protocol === "file:" && event.origin === "null");
+    if (event.source !== opened || !sameOrigin ||
+        event.data !== token || event.ports.length !== 1) return;
+    window.clearTimeout(expiry);
+    window.removeEventListener("message", deliver);
+    const [port] = event.ports;
+    port.postMessage(payload);
+    port.close();
+  };
+  window.addEventListener("message", deliver);
+  const expiry = window.setTimeout(() => window.removeEventListener("message", deliver), 60000);
+}
+
 function openCurrentDraftInEditor(page, name) {
   try {
-    const token = storeCrossEditorTransferPayload(buildDraftSaveData({ historyLimit: 0 }));
+    const payload = buildDraftSaveData({ historyLimit: 0 });
+    let token;
+    try {
+      token = storeCrossEditorTransferPayload(payload);
+    } catch (error) {
+      if (page !== "simulation.html") throw error;
+      openClothSimulatorWithoutStorage(payload);
+      return;
+    }
     const opened = window.open(
       `${page}?${crossEditorTransferQueryParam}=${encodeURIComponent(token)}`,
       "_blank"
@@ -3964,9 +3996,10 @@ function openCurrentDraftInEditor(page, name) {
       return;
     }
 
+    window.localStorage.removeItem(getCrossEditorTransferStorageKey(token));
     window.alert("Your browser blocked the new tab.");
   } catch (error) {
-    window.alert(`Unable to send this draft to the ${name} in this browser.`);
+    window.alert(`Unable to send this draft to the ${name}. ${error.message || "Please try again."}`);
   }
 }
 

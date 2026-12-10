@@ -260,22 +260,52 @@
     requestResult();
   }
 
-  function consumeDraftTransfer() {
-    const url = new URL(window.location.href), token = url.searchParams.get('transfer');
-    if (!token) return;
+  async function receiveDraftFromTab(token) {
+    const sender = window.opener;
+    if (!sender) throw new Error('The Drafter tab is unavailable. Send the draft again.');
+    window.opener = null;
+    const { port1, port2 } = new MessageChannel();
+    let timer;
+    try {
+      return await new Promise((resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('The Drafter tab did not respond. Send the draft again.')), 15000);
+        port1.onmessage = ({ data }) => resolve(data);
+        // Local files have opaque origins. Only the request goes to the opener;
+        // the draft itself travels on the dedicated port.
+        sender.postMessage(token, location.protocol === 'file:' ? '*' : location.origin, [port2]);
+      });
+    } finally {
+      clearTimeout(timer);
+      port1.close();
+    }
+  }
+
+  async function consumeDraftTransfer() {
+    const url = new URL(window.location.href);
+    const channel = url.searchParams.get('draftChannel'), token = url.searchParams.get('transfer');
+    if (!channel && !token) return;
+    const id = uploadRevision;
     try {
       const key = 'weaving-cross-editor-transfer.v1.' + token;
-      const raw = window.localStorage.getItem(key);
-      if (!raw) throw new Error('The transferred draft is unavailable. Send it from the Drafter again.');
-      const entry = JSON.parse(raw);
-      if (entry?.payload && (!Number.isFinite(entry.createdAt) || Date.now() - entry.createdAt > 60 * 60 * 1000)) {
-        throw new Error('The draft transfer has expired. Send it from the Drafter again.');
+      let payload;
+      if (channel) {
+        payload = await receiveDraftFromTab(channel);
+        if (id !== uploadRevision) return;
+      } else {
+        const raw = window.localStorage.getItem(key);
+        if (!raw) throw new Error('The transferred draft is unavailable. Send it from the Drafter again.');
+        const entry = JSON.parse(raw);
+        if (entry?.payload && (!Number.isFinite(entry.createdAt) || Date.now() - entry.createdAt > 60 * 60 * 1000)) {
+          throw new Error('The draft transfer has expired. Send it from the Drafter again.');
+        }
+        payload = entry?.payload ?? entry;
       }
-      applyImportedDraft(ClothDraftImport.parse(JSON.stringify(entry?.payload ?? entry)), 'Drafter draft');
-      window.localStorage.removeItem(key);
-      url.searchParams.delete('transfer');
+      applyImportedDraft(ClothDraftImport.parse(JSON.stringify(payload)), 'Drafter draft');
+      if (!channel) window.localStorage.removeItem(key);
+      url.searchParams.delete(channel ? 'draftChannel' : 'transfer');
       window.history.replaceState({}, '', url.pathname + url.search + url.hash);
     } catch (error) {
+      if (id !== uploadRevision) return;
       $('upload-error').textContent = error.message || 'Could not open the transferred draft.';
       $('upload-error').hidden = false;
     }
