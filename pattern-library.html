@@ -864,13 +864,15 @@
       });
     }
 
-    function buildLogCabin() {
+    function buildLogCabin({ balanced = false, oppositeBorders = false } = {}) {
       const colors = makePalette(
         { value: "#324f5a" },
         { value: "#e0b35a" }
       );
-      const blockSize = 8;
+      const blockSize = balanced ? 9 : 8;
       const colorAt = index => {
+        // Odd blocks repeat DLDLDLDLD, retaining dark stripes at both edges.
+        if (balanced) return colors[(index % blockSize) % 2].id;
         const blockIndex = Math.floor(index / blockSize) % 2;
         return colors[(index % 2) ^ blockIndex].id;
       };
@@ -881,10 +883,10 @@
         threadingSequence: [0, 1],
         treadlingSequence: [0, 1],
         patternColors: colors,
-        warp: 32,
-        picks: 32,
+        warp: blockSize * 4,
+        picks: blockSize * 4,
         warpColorAt: colorAt,
-        weftColorAt: colorAt
+        weftColorAt: oppositeBorders ? index => colors[((index % blockSize) % 2) ^ 1].id : colorAt
       });
     }
 
@@ -1617,6 +1619,31 @@
       });
     }
 
+    function buildDeflectedDoubleWeave() {
+      const colors = makePalette({ value: "#a3bf6b" }, { value: "#525c9d" });
+      // Preserve the complete 66-end/pick sample in Marcy Petrini's chart.
+      const blocks = [[0, 3], [2, 2], [4, 3], [6, 2], [4, 3], [2, 2], [0, 3],
+        [2, 2], [4, 3], [6, 2], [4, 3], [2, 2], [0, 3]];
+      const treadlingSequence = blocks.flatMap(([shaft, repeats]) =>
+        Array.from({ length: repeats }, () => [shaft, shaft + 1]).flat());
+      const threadingSequence = treadlingSequence.map(shaft => shaft ^ 1);
+      const colorAt = shaft => colors[Math.floor(shaft / 2) % 2].id;
+      return buildDraftFromTieup({
+        shafts: 8,
+        tieup: makeTieupFromLiftedShafts(8, [
+          [0, 2, 3, 4], [1, 2, 3, 5], [2, 4, 5, 6], [3, 4, 5, 7],
+          [0, 4, 6, 7], [1, 5, 6, 7], [0, 1, 2, 6], [0, 1, 3, 7]
+        ]),
+        threadingSequence,
+        treadlingSequence,
+        patternColors: colors,
+        warp: threadingSequence.length,
+        picks: treadlingSequence.length,
+        warpColorAt: index => colorAt(threadingSequence[index]),
+        weftColorAt: index => colorAt(treadlingSequence[index])
+      });
+    }
+
     function buildTurnedTaquete() {
       const colors = makePalette(
         { value: "#3c5668" },
@@ -1982,6 +2009,24 @@
         draft: buildLogCabin()
       },
       {
+        id: "log-cabin-balanced",
+        category: "Color & Weave",
+        title: "Balanced Log Cabin",
+        shortMeta: "2 shaft",
+        kicker: "Matching block borders · 2 shafts · 2 treadles",
+        description: "Nine-end and nine-pick blocks begin and end with the same dark stripe. Each block repeats dark–light–dark–light–dark–light–dark–light–dark, creating matching borders around alternating horizontal and vertical pinstripes. Four complete blocks are shown in each direction.",
+        draft: buildLogCabin({ balanced: true })
+      },
+      {
+        id: "log-cabin-opposite-borders",
+        category: "Color & Weave",
+        title: "Log Cabin — Opposite Borders",
+        shortMeta: "2 shaft",
+        kicker: "Dark vertical borders · Light horizontal borders · 2 shafts",
+        description: "Nine-end and nine-pick blocks use reversed weft colors: vertical stripe blocks start and end in dark teal, while horizontal stripe blocks start and end in gold. Four complete blocks in each direction preserve balanced plain weave.",
+        draft: buildLogCabin({ balanced: true, oppositeBorders: true })
+      },
+      {
         id: "shadow-weave",
         category: "Color & Weave",
         title: "Shadow Weave",
@@ -2154,6 +2199,18 @@
         kicker: "Closed two-layer plain weave · 4 shafts · 4 treadles",
         description: "The Double Width threading and tie-up are unchanged. Reordering the final two lifts carries the weft between layers at both edges, closing the cloth into a tube; the flat drawdown cannot display that physical separation.",
         draft: buildDoubleWeave("tube")
+      },
+      {
+        id: "deflected-double-weave",
+        category: "Double & Bound",
+        title: "Deflected Double Weave",
+        shortMeta: "8 shaft",
+        kicker: "Two-color deflected double weave · 8 shafts · 8 treadles",
+        description: "Green and blue blocks form crosses and nested square outlines. Plain-weave areas alternate with floats that allow the yarns to shift after weaving. Preserves the complete 66-end, 66-pick sample from the source chart.",
+        source: "Marcy Petrini · Deflected Double Weave",
+        sourceUrl: "https://www.marcypetrini.com/images/blog/blog%20065_02_deflected%20double%20weave.png",
+        previewRepeats: 1,
+        draft: buildDeflectedDoubleWeave()
       },
       {
         id: "turned-taquete",
@@ -2408,7 +2465,7 @@
         id: "log-cabin",
         category: "Color & Weave",
         title: "Log Cabin",
-        memberIds: ["log-cabin"]
+        memberIds: ["log-cabin", "log-cabin-balanced", "log-cabin-opposite-borders"]
       },
       {
         id: "shadow-weave",
@@ -2475,6 +2532,12 @@
         category: "Double & Bound",
         title: "Double Weave",
         memberIds: ["double-weave-width", "double-weave-tube"]
+      },
+      {
+        id: "deflected-double-weave",
+        category: "Double & Bound",
+        title: "Deflected Double Weave",
+        memberIds: ["deflected-double-weave"]
       },
       {
         id: "turned-taquete",
@@ -3622,7 +3685,12 @@
       if (pattern.source) {
         const source = document.createElement("p");
         source.className = "pattern-source";
-        source.textContent = pattern.source;
+        if (pattern.sourceUrl) {
+          const link = document.createElement("a");
+          link.href = pattern.sourceUrl;
+          link.textContent = pattern.source;
+          source.appendChild(link);
+        } else source.textContent = pattern.source;
         article.querySelector(".variant-header > div").appendChild(source);
       }
       article.querySelector('[data-action="open"]')?.setAttribute(

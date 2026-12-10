@@ -62,8 +62,34 @@ test('declared dimensions must match the actual grid', () => {
   }
 });
 
-test('large drafts are rejected without silently cropping their cells', () => {
-  for (const [rows, cols] of [[2, 2049], [2, 65], [65, 2]]) {
-    assert.throws(() => parse(JSON.stringify({ targetDrawdown: Array.from({ length: rows }, () => Array(cols).fill(0)) })), /64.*4,096/);
+test('WDD and WDI import complete 93-end, 205-pick drafts', () => {
+  const warp = 93, picks = 205;
+  const wdd = structuredClone(coloredDraft);
+  Object.assign(wdd.draft, {
+    warp, picks,
+    threading: [
+      Array.from({ length: warp }, (_, end) => end % 2 ? 0 : 'red'),
+      Array.from({ length: warp }, (_, end) => end % 2 ? 'blue' : 0)
+    ],
+    treadling: Array.from({ length: picks }, (_, pick) => pick % 2 ? [0, 'red'] : ['gold', 0])
+  });
+  const wdi = {
+    warp, picks,
+    targetDrawdown: Array.from({ length: picks }, (_, pick) =>
+      Array.from({ length: warp }, (_, end) => (end + pick) % 2 === 0))
+  };
+  for (const file of [wdd, wdi]) {
+    const { draft } = parse(JSON.stringify(file));
+    assert.deepEqual(draft, wdi.targetDrawdown);
+  }
+});
+
+test('drafts are rejected if either axis or the crossing count exceeds its limit', () => {
+  for (const [rows, cols] of [[2, 257], [257, 2], [97, 256]]) {
+    const wdi = { targetDrawdown: Array.from({ length: rows }, () => Array(cols).fill(0)) };
+    const wdd = { ...coloredDraft, draft: { warp: cols, picks: rows } };
+    for (const file of [wdi, wdd]) {
+      assert.throws(() => parse(JSON.stringify(file)), /256 ends, 256 picks, and 24,576 crossings/);
+    }
   }
 });

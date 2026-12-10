@@ -1,5 +1,5 @@
 /* Contact-based relaxation with optional intermediate snapshots. */
-(function (root) {
+function installClothEquilibrium(root) {
   'use strict';
 
   function solveClothEquilibrium(simulation, { maxIterations = 720, tolerance = .0001, settlingTolerance = .02, onProgress } = {}) {
@@ -45,4 +45,5 @@
 
   root.solveClothEquilibrium = solveClothEquilibrium;
   if (typeof module !== 'undefined' && module.exports) module.exports = solveClothEquilibrium;
-})(typeof self === 'undefined' ? globalThis : self);
+}
+installClothEquilibrium(typeof self === 'undefined' ? globalThis : self);

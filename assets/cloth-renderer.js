@@ -1,9 +1,18 @@
 /* Opaque tube surfaces with per-pixel depth: each centerline follows the
  * collision-tested physics segments without a spline's extra overshoot.
  * Shared same-family endpoints form one continuous tube through edge turns. */
-(function (root) {
+function installClothRenderer(root) {
   'use strict';
-  const SIDES = 12, SAMPLES = 2, STRIDE = 9;
+  const STRIDE = 9, RINGS_PER_PART = 5000;
+  const makeTubeDetail = (sides, samples) => ({
+    samples,
+    sides,
+    directions: Array.from({ length: sides }, (_, side) => {
+      const angle = side * 2 * Math.PI / sides;
+      return [Math.cos(angle), Math.sin(angle)];
+    })
+  });
+  const standardDetail = makeTubeDetail(12, 2), largeDraftDetail = makeTubeDetail(6, 1);
   const palette = { warp: [.32, .45, .55], weft: [.77, .48, .30], binding: [.56, .48, .36] };
   const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
   const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -24,7 +33,7 @@
       canvas.addEventListener('webglcontextrestored', () => {
         try {
           this._initialize(); this.lost = false;
-          if (this.mesh) { this._upload(); this.draw(null, this.camera); }
+          this._presentMesh();
         } catch (error) {
           if (this.onError) this.onError(error);
           else console.error(error);
@@ -85,14 +94,12 @@
 
     _startWorker() {
       if (typeof Worker === 'undefined') { this.builder = new ClothMeshBuilder(); return; }
-      this.worker = new Worker('assets/cloth-renderer-worker.js?v=wdi-yarns-1');
+      this.worker = createClothWorker('assets/cloth-renderer-worker.js?v=local-workers-1',
+        [installClothRenderer, startClothRendererWorker]);
       this.worker.onmessage = ({ data }) => {
         this.busy = false;
         if (data.type === 'error') { this._fail(new Error(data.message)); return; }
-        if (data.id === this.currentId) {
-          this.mesh = data.mesh;
-          if (!this.lost) { this._upload(); this.draw(null, this.camera); }
-        }
+        if (data.id === this.currentId) this._acceptMesh(data.mesh, data.id, data.final);
         this._send();
       };
       this.worker.onerror = event => { event.preventDefault(); this._fail(new Error(event.message || 'The cloth renderer could not update.')); };
@@ -107,11 +114,12 @@
       this.camera = { ...camera }; this.currentId = result.id;
       if (result.render) { this.descriptor = result.render; this.topologyVersion = (this.topologyVersion || 0) + 1; }
       if (this.builder) {
-        this.mesh = this.builder.setState({ positions: result.positions, render: result.render });
-        if (!this.lost) { this._upload(); this.draw(null, this.camera); }
+        const mesh = this.builder.setState({ positions: result.positions, render: result.render });
+        this._acceptMesh(mesh, result.id, Boolean(result.final));
         return;
       }
-      this.pending = { id: result.id, positions: result.positions, render: this.descriptor, topologyVersion: this.topologyVersion };
+      this.pending = { id: result.id, final: Boolean(result.final), positions: result.positions,
+        render: this.descriptor, topologyVersion: this.topologyVersion };
       this._send();
     }
 
@@ -120,7 +128,24 @@
       const next = this.pending; this.pending = null; this.busy = true;
       const render = next.topologyVersion !== this.sentTopologyVersion ? next.render : undefined;
       this.sentTopologyVersion = next.topologyVersion;
-      this.worker.postMessage({ id: next.id, positions: next.positions, render }, [next.positions.buffer]);
+      this.worker.postMessage({ id: next.id, final: next.final, positions: next.positions, render }, [next.positions.buffer]);
+    }
+
+    _acceptMesh(mesh, id, final) {
+      this.mesh = mesh;
+      this.pendingPresentation = { id, final };
+      this._presentMesh();
+    }
+
+    _presentMesh() {
+      if (!this.mesh || this.lost) return;
+      this._upload();
+      this.draw(null, this.camera);
+      const presentation = this.pendingPresentation;
+      this.pendingPresentation = null;
+      if (presentation && presentation.id === this.currentId) {
+        this.onRender?.(presentation.id, presentation.final);
+      }
     }
 
     _upload() {
@@ -207,101 +232,131 @@
       return this.paths = paths;
     }
 
-    _tube(yarn, diameter, vertices, indices) {
+    _tube(yarn, diameter, buffers, { samples, sides, directions }) {
+      const { vertices, indices, meshes } = buffers;
       const nodes = yarn.nodes, defaultDiameter = yarn.diameter || diameter;
-      const color = rgb(yarn.color, palette[yarn.kind] || palette.binding), points = [], radii = [], colors = [];
-      const nodeColor = index => rgb(yarn.nodeColors?.[index], color);
-      for (let k = 0; k < nodes.length - 1; k++) {
-        const a = nodes[k], b = nodes[k + 1];
-        for (let j = 0; j < SAMPLES; j++) {
-          const t = j / SAMPLES;
-          points.push([a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t]);
-          const da = yarn.nodeDiameters?.[k] ?? defaultDiameter, db = yarn.nodeDiameters?.[k + 1] ?? defaultDiameter;
-          radii.push((da + (db - da) * t) / 2);
-          const ca = nodeColor(k), cb = nodeColor(k + 1);
-          colors.push(ca.map((value, axis) => value + (cb[axis] - value) * t));
-        }
-      }
-      const last = nodes[nodes.length - 1];
-      points.push([last.x, last.y, last.z]);
-      radii.push((yarn.nodeDiameters?.[nodes.length - 1] ?? defaultDiameter) / 2);
-      colors.push(nodeColor(nodes.length - 1));
-      let previousTangent, normal, vertexStart = vertices.length / STRIDE, indexStart = indices.length, rings = 0;
-      const tangents = [], frames = [], meshes = [];
-      const addVertex = (p, n, c) => vertices.push(...p, ...n, ...c);
-      const ring = (k) => {
-        const [n, b] = frames[k];
-        for (let side = 0; side < SIDES; side++) {
-          const angle = side * 2 * Math.PI / SIDES, c = Math.cos(angle), s = Math.sin(angle);
-          const direction = n.map((value, axis) => value * c + b[axis] * s);
-          addVertex(points[k].map((value, axis) => value + radii[k] * direction[axis]), direction, colors[k]);
+      const color = rgb(yarn.color, palette[yarn.kind] || palette.binding);
+      const lastRing = (nodes.length - 1) * samples;
+      const sample = k => {
+        const index = Math.floor(k / samples), fraction = (k % samples) / samples;
+        const a = nodes[index], da = yarn.nodeDiameters?.[index] ?? defaultDiameter;
+        const ca = rgb(yarn.nodeColors?.[index], color);
+        if (!fraction) return { point: [a.x, a.y, a.z], radius: da / 2, color: ca };
+        const b = nodes[index + 1], db = yarn.nodeDiameters?.[index + 1] ?? defaultDiameter;
+        const cb = rgb(yarn.nodeColors?.[index + 1], color);
+        return {
+          point: [a.x + (b.x - a.x) * fraction, a.y + (b.y - a.y) * fraction, a.z + (b.z - a.z) * fraction],
+          radius: (da + (db - da) * fraction) / 2,
+          color: ca.map((value, axis) => value + (cb[axis] - value) * fraction)
+        };
+      };
+
+      let vertex = buffers.vertex, index = buffers.index;
+      let vertexStart = vertex / STRIDE, indexStart = index, rings = 0;
+      const addVertex = (x, y, z, nx, ny, nz, c) => {
+        vertices[vertex++] = x; vertices[vertex++] = y; vertices[vertex++] = z;
+        vertices[vertex++] = nx; vertices[vertex++] = ny; vertices[vertex++] = nz;
+        vertices[vertex++] = c[0]; vertices[vertex++] = c[1]; vertices[vertex++] = c[2];
+      };
+      const ring = ({ point: p, radius, color: c, normal: n, binormal: b }, capNormal) => {
+        for (const [cosine, sine] of directions) {
+          const x = n[0] * cosine + b[0] * sine;
+          const y = n[1] * cosine + b[1] * sine;
+          const z = n[2] * cosine + b[2] * sine;
+          const nx = capNormal ? capNormal[0] : x;
+          const ny = capNormal ? capNormal[1] : y;
+          const nz = capNormal ? capNormal[2] : z;
+          addVertex(p[0] + radius * x, p[1] + radius * y, p[2] + radius * z, nx, ny, nz, c);
         }
       };
-      const finish = () => meshes.push({ vertexStart, indexStart, count: indices.length - indexStart });
-      for (let k = 0; k < points.length; k++) {
-        const before = points[Math.max(0, k - 1)], after = points[Math.min(points.length - 1, k + 1)];
-        let tangent = unit(after.map((value, axis) => value - before[axis]));
-        if (dot(tangent, tangent) < .5) tangent = previousTangent || [0, 1, 0];
+      const finish = () => meshes.push({ vertexStart, indexStart, count: index - indexStart });
+      let point = sample(0), before = point, after = sample(1);
+      let first, frame;
+      for (let k = 0; k <= lastRing; k++) {
+        let tangent = unit(after.point.map((value, axis) => value - before.point[axis]));
+        if (dot(tangent, tangent) < .5) tangent = frame?.tangent || [0, 1, 0];
+        let normal = frame?.normal;
         if (!normal) {
           const reference = Math.abs(tangent[2]) < .9 ? [0, 0, 1] : [1, 0, 0];
           const along = dot(reference, tangent);
           normal = unit(reference.map((value, axis) => value - tangent[axis] * along));
         } else {
-          const axis = cross(previousTangent, tangent), cosine = dot(previousTangent, tangent);
+          const axis = cross(frame.tangent, tangent), cosine = dot(frame.tangent, tangent);
           if (cosine > -.9999) {
-            const first = cross(axis, normal), second = cross(axis, first);
-            normal = unit(normal.map((value, i) => value + first[i] + second[i] / (1 + cosine)));
+            const firstCross = cross(axis, normal), secondCross = cross(axis, firstCross);
+            normal = unit(normal.map((value, i) => value + firstCross[i] + secondCross[i] / (1 + cosine)));
           }
         }
-        tangents.push(tangent); frames.push([normal, unit(cross(tangent, normal))]); previousTangent = tangent;
-        // WebGL 1 indices address at most 65,536 local vertices. Repeat the
-        // identical boundary ring to split long yarns without a visible seam.
-        if (rings === 5000) {
-          finish(); vertexStart = vertices.length / STRIDE; indexStart = indices.length;
-          ring(k - 1); rings = 1;
+        // Repeat the boundary ring so each chunk can use local 16-bit indices.
+        if (rings === RINGS_PER_PART) {
+          finish(); vertexStart = vertex / STRIDE; indexStart = index;
+          ring(frame); rings = 1;
         }
-        ring(k);
-        if (rings) for (let side = 0; side < SIDES; side++) {
-          const a = (rings - 1) * SIDES + side, b = (rings - 1) * SIDES + (side + 1) % SIDES;
-          indices.push(a, b, a + SIDES, b, b + SIDES, a + SIDES);
+        frame = { ...point, tangent, normal, binormal: unit(cross(tangent, normal)) };
+        if (!first) first = frame;
+        ring(frame);
+        if (rings) for (let side = 0; side < sides; side++) {
+          const a = (rings - 1) * sides + side, b = (rings - 1) * sides + (side + 1) % sides;
+          indices[index++] = a; indices[index++] = b; indices[index++] = a + sides;
+          indices[index++] = b; indices[index++] = b + sides; indices[index++] = a + sides;
         }
         rings++;
+        before = point; point = after;
+        after = k + 2 <= lastRing ? sample(k + 2) : point;
       }
       finish();
-      // Only genuine free ends are capped; chunk boundaries stay continuous.
-      for (const end of yarn.closed ? [] : [0, points.length - 1]) {
-        vertexStart = vertices.length / STRIDE; indexStart = indices.length;
-        const p = points[end], n = tangents[end].map(value => value * (end ? 1 : -1));
-        addVertex(p, n, colors[end]);
-        for (let side = 0; side < SIDES; side++) {
-          const angle = side * 2 * Math.PI / SIDES;
-          addVertex(p.map((value, axis) => value + radii[end] * (frames[end][0][axis] * Math.cos(angle) + frames[end][1][axis] * Math.sin(angle))), n, colors[end]);
-          indices.push(0, 1 + side, 1 + (side + 1) % SIDES);
+      // Only genuine free ends are capped.
+      if (!yarn.closed) {
+        for (const [end, normal] of [[first, first.tangent.map(value => -value)], [frame, frame.tangent]]) {
+          vertexStart = vertex / STRIDE; indexStart = index;
+          const [x, y, z] = end.point, [nx, ny, nz] = normal;
+          addVertex(x, y, z, nx, ny, nz, end.color);
+          ring(end, normal);
+          for (let side = 0; side < sides; side++) {
+            indices[index++] = 0; indices[index++] = 1 + side; indices[index++] = 1 + (side + 1) % sides;
+          }
+          finish();
         }
-        finish();
       }
-      return meshes;
+      buffers.vertex = vertex; buffers.index = index;
     }
 
     build(simulation) {
-      const vertices = [], indices = [], meshes = [];
       const low = [Infinity, Infinity, Infinity], high = [-Infinity, -Infinity, -Infinity];
+      const detail = simulation.rows * simulation.cols > 4096 ? largeDraftDetail : standardDetail;
+      const { sides, samples } = detail, axes = ['x', 'y', 'z'];
       let paths = this._paths(simulation);
       if (simulation.loom) {
         const h = simulation.loom.halfSize;
         const nodes = [[0, -h], [h, -h], [h, h], [-h, h], [-h, -h], [0, -h]].map(([x, y]) => ({ x, y, z: 0 }));
         paths = [...paths, { kind: 'binding', diameter: .12, closed: true, nodes }];
       }
+
+      let vertexCount = 0, indexCount = 0;
+      for (const yarn of paths) {
+        const segments = (yarn.nodes.length - 1) * samples;
+        const chunkJoins = Math.floor((segments - 1) / (RINGS_PER_PART - 1));
+        vertexCount += (segments + 1 + chunkJoins) * sides;
+        indexCount += segments * sides * 6;
+        if (!yarn.closed) {
+          vertexCount += 2 * (sides + 1);
+          indexCount += 2 * sides * 3;
+        }
+      }
+      const vertices = new Float32Array(vertexCount * STRIDE), indices = new Uint16Array(indexCount), meshes = [];
+      const buffers = { vertices, indices, meshes, vertex: 0, index: 0 };
       for (const yarn of paths) {
         yarn.nodes.forEach((node, index) => {
           const radius = (yarn.nodeDiameters?.[index] ?? yarn.diameter ?? simulation.diameter) / 2;
-          for (const [axis, key] of ['x', 'y', 'z'].entries()) {
-            low[axis] = Math.min(low[axis], node[key] - radius); high[axis] = Math.max(high[axis], node[key] + radius);
+          for (let axis = 0; axis < 3; axis++) {
+            const coordinate = node[axes[axis]];
+            low[axis] = Math.min(low[axis], coordinate - radius);
+            high[axis] = Math.max(high[axis], coordinate + radius);
           }
         });
-        meshes.push(...this._tube(yarn, simulation.diameter, vertices, indices));
+        this._tube(yarn, simulation.diameter, buffers, detail);
       }
-      return { vertices: new Float32Array(vertices), indices: new Uint16Array(indices), meshes, low, high,
+      return { vertices, indices, meshes, low, high,
         rows: simulation.rows, cols: simulation.cols, loom: Boolean(simulation.loom) };
     }
 
@@ -317,4 +372,5 @@
   root.ClothRenderer = ClothRenderer;
   root.ClothMeshBuilder = ClothMeshBuilder;
   if (typeof module !== 'undefined' && module.exports) module.exports = { ClothRenderer, ClothMeshBuilder };
-})(typeof window !== 'undefined' ? window : globalThis);
+}
+installClothRenderer(typeof window !== 'undefined' ? window : globalThis);

@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { createHash } = require('node:crypto');
 const root = path.resolve(__dirname, '..');
 const davisonManifest = JSON.parse(fs.readFileSync(path.join(root, 'tools/davison-manifest.json'), 'utf8'));
 const context = vm.createContext({});
@@ -90,6 +91,67 @@ test('source spot checks: waffle, honeycomb, overshot and color ordering', () =>
   assert.deepEqual(Array.from({length: 8}, (_, i) => log.threading.map(row => row[i]).find(Boolean)),
     [0,1,0,1,1,0,1,0].map(i => log.patternColors[i].id));
   assert.deepEqual(warpShafts(byId('twill-tabby').draft).slice(10,22), [3,4,5,6,3,4,5,6,3,4,5,6]);
+});
+
+test('balanced log cabin has matching block borders and alternating stripe directions', () => {
+  const draft = patterns.find(entry => entry.id === 'log-cabin-balanced').draft;
+  const warp = Array.from({ length: draft.warp }, (_, col) => draft.threading.map(row => row[col]).find(Boolean));
+  const weft = draft.treadling.map(row => row.find(Boolean)), [dark, light] = draft.patternColors.map(color => color.id);
+  assert.deepEqual([draft.warp, draft.picks], [36, 36]);
+  for (const sequence of [warp, weft]) for (let start = 0; start < sequence.length; start += 9) {
+    assert.equal(sequence[start], sequence[start + 8]);
+    assert.deepEqual(sequence.slice(start, start + 9), [dark, light, dark, light, dark, light, dark, light, dark]);
+  }
+  const shafts = warpShafts(draft);
+  const row = (pick, start) => Array.from({ length: 9 }, (_, offset) => {
+    const col = start + offset;
+    return raised(draft, pick).includes(shafts[col]) ? warp[col] : weft[pick];
+  });
+  assert.deepEqual(row(0, 0), Array(9).fill(dark));
+  assert.deepEqual(row(1, 0), Array(9).fill(light));
+  assert.deepEqual(row(0, 9), [dark, light, dark, light, dark, light, dark, light, dark]);
+  assert.deepEqual(row(1, 9), row(0, 9));
+  assert(families.find(family => family.id === 'log-cabin').memberIds.includes('log-cabin-balanced'));
+});
+
+test('opposite log cabin borders are dark for vertical stripes and light for horizontal stripes', () => {
+  const draft = patterns.find(entry => entry.id === 'log-cabin-opposite-borders').draft;
+  const shafts = warpShafts(draft), [dark, light] = draft.patternColors.map(color => color.id);
+  assert.deepEqual([draft.warp, draft.picks], [36, 36]);
+  const visible = (row, col) => raised(draft, row).includes(shafts[col])
+    ? draft.threading[shafts[col] - 1][col] : draft.treadling[row].find(Boolean);
+  for (let row = 0; row < 36; row += 9) for (let col = 0; col < 36; col += 9) {
+    const vertical = (row / 9 + col / 9) % 2 === 0;
+    for (let offset = 0; offset < 9; offset++) {
+      if (vertical) {
+        assert.equal(visible(row + offset, col), dark);
+        assert.equal(visible(row + offset, col + 8), dark);
+        assert.equal(visible(row + offset, col + 1), light);
+      } else {
+        assert.equal(visible(row, col + offset), light);
+        assert.equal(visible(row + 8, col + offset), light);
+        assert.equal(visible(row + 1, col + offset), dark);
+      }
+    }
+  }
+});
+
+test('Petrini deflected double weave matches the complete source image', () => {
+  const pattern = patterns.find(entry => entry.id === 'deflected-double-weave');
+  assert.equal(families.find(family => family.id === pattern.id).category, 'Double & Bound');
+  const draft = pattern.draft;
+  assert.deepEqual([draft.shafts, draft.treadles, draft.warp, draft.picks], [8, 8, 66, 66]);
+  assert.deepEqual(draft.patternColors.map(color => color.value), ['#a3bf6b', '#525c9d']);
+  const shafts = warpShafts(draft), green = draft.patternColors[0].id;
+  const drawdown = Array.from({ length: draft.picks }, (_, pick) => {
+    const lift = raised(draft, pick), weft = draft.treadling[pick].find(Boolean);
+    return shafts.map((shaft, col) =>
+      (lift.includes(shaft) ? draft.threading[shaft - 1][col] : weft) === green ? 'G' : 'B').join('');
+  }).join('');
+  // SHA-256 of all 4,356 cell centers sampled from the supplied chart.
+  assert.equal(createHash('sha256').update(drawdown).digest('hex'),
+    '62f4a9d16882477756fc2ac5f886ea84b9a1724be1c6b05b1c90d416bb5f487f');
+  assert.deepEqual(get('buildTransferPayload(getPatternById("deflected-double-weave")).draft'), draft);
 });
 
 test('double-weave bottom picks hold up the complete top layer', () => {

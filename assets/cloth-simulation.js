@@ -1,12 +1,24 @@
 /* Qualitative elastic yarns meet through unilateral capsule contact. Each yarn
  * family either returns through connected edge loops or stays anchored to a
  * square loom. No additional weave is added around the supplied draft.
- * Six straight physics segments per crossing interval resolve crimp/contact;
+ * Straight physics segments per crossing interval resolve crimp/contact;
  * yarn lengths contract, with geometric bending and capsule yarn contact.
  * Contact friction resists material slip; gravity and calibrated fiber properties are omitted.
  */
-(function (root) {
+function installClothSimulation(root) {
   'use strict';
+
+  // Initial warp and weft centerlines remain monotone in their running
+  // directions after resampling to equal material intervals.
+  function initialSegment(nodes, axis, coordinate) {
+    let low = 0, high = nodes.length - 1;
+    while (high - low > 1) {
+      const mid = Math.floor((low + high) / 2);
+      if (nodes[mid][axis] < coordinate) low = mid;
+      else high = mid;
+    }
+    return low;
+  }
 
   class ClothSimulation {
     constructor(draft, { diameter = .38, stretch = .05, bending = .2, friction = 0, tensionRatio = 1, warpTension, weftTension, warpEnds = 'connected', weftEnds = 'connected', yarns } = {}) {
@@ -18,7 +30,7 @@
       this.border = 0;
       this.rows = this.coreRows;
       this.cols = this.coreCols;
-      this.segmentsPerCrossing = 6;
+      this.segmentsPerCrossing = this.rows * this.cols > 4096 ? 2 : 6;
       this.warpEnds = warpEnds === 'fixed' ? 'fixed' : 'connected';
       this.weftEnds = weftEnds === 'fixed' ? 'fixed' : 'connected';
       this.fixedNodes = new Set();
@@ -70,12 +82,14 @@
         return node;
       };
       const addYarn = (kind, nodes, material = { diameter: this.diameter }) => {
-        const yarn = { kind, nodes, ...material, stretch: kind === 'warp' ? this.warpStretch : this.weftStretch, id: this.yarns.length };
+        const yarn = { kind, nodes, ...material, stretch: kind === 'warp' ? this.warpStretch : this.weftStretch, id: this.yarns.length, edges: [] };
         this.yarns.push(yarn);
         for (let k = 1; k < nodes.length; k++) {
           const a = nodes[k - 1], b = nodes[k];
           const edgeDiameter = yarn.nodeDiameters ? Math.max(yarn.nodeDiameters[k - 1], yarn.nodeDiameters[k]) : yarn.diameter;
-          this.edges.push({ a, b, yarn, index: k - 1, radius: edgeDiameter / 2, lambda: 0, length: Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z) / (1 + yarn.stretch) });
+          const edge = { a, b, yarn, index: k - 1, radius: edgeDiameter / 2, lambda: 0, length: Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z) / (1 + yarn.stretch) };
+          yarn.edges.push(edge);
+          this.edges.push(edge);
         }
         return yarn;
       };
@@ -186,16 +200,15 @@
           const a = positions[segment], b = positions[segment + 1], node = yarn.nodes[i];
           node.x = a.x + t * (b.x - a.x); node.y = a.y + t * (b.y - a.y); node.z = a.z + t * (b.z - a.z);
         }
-        for (const edge of this.edges) if (edge.yarn === yarn) edge.length = spacing / (1 + yarn.stretch);
+        for (const edge of yarn.edges) edge.length = spacing / (1 + yarn.stretch);
       }
       for (const yarn of this.mainYarns) {
-        yarn.restLength = this.edges.reduce((sum, edge) => sum + (edge.yarn === yarn ? edge.length : 0), 0);
+        yarn.restLength = yarn.edges.reduce((sum, edge) => sum + edge.length, 0);
       }
       // Rendering keeps its pieces, but mechanics follows the whole continuous
       // yarn, including bending and tension across every shared seam.
       const ends = new Map(), unused = new Set(this.yarns);
       for (const yarn of this.yarns) {
-        yarn.edges = this.edges.filter(edge => edge.yarn === yarn);
         for (const node of [yarn.nodes[0], yarn.nodes[yarn.nodes.length - 1]]) {
           if (!ends.has(node)) ends.set(node, []);
           ends.get(node).push(yarn);
@@ -238,7 +251,7 @@
       for (const node of this.nodes) node.inverseMass = 1 / Math.max(1e-9, node.mass);
       this.projectionPositions = new Float64Array(this.nodes.length * 3);
       this.contactsDirty = true;
-      this._crossingOrder(true);
+      this._crossingOrder();
       this.center = this._center();
       this.reference = this._spans();
       for (const node of this.nodes) {
@@ -417,14 +430,13 @@
       }
     }
 
-    _locateCrossing(crossing, full = false) {
-      const last = full ? Math.max(this.rows, this.cols) * this.segmentsPerCrossing : 3;
+    _locateCrossing(crossing, radius = 3, warpIndex = crossing.wi, weftIndex = crossing.fi) {
       const wn = crossing.warpYarn.nodes, fn = crossing.weftYarn.nodes;
       let best = null, score = Infinity;
-      const wi = Math.min(wn.length - 2, crossing.wi), fi = Math.min(fn.length - 2, crossing.fi);
-      for (let i = Math.max(0, wi - last); i <= Math.min(wn.length - 2, wi + last); i++) {
+      const wi = Math.min(wn.length - 2, warpIndex), fi = Math.min(fn.length - 2, weftIndex);
+      for (let i = Math.max(0, wi - radius); i <= Math.min(wn.length - 2, wi + radius); i++) {
         const a = wn[i], b = wn[i + 1], ux = b.x - a.x, uy = b.y - a.y;
-        for (let j = Math.max(0, fi - last); j <= Math.min(fn.length - 2, fi + last); j++) {
+        for (let j = Math.max(0, fi - radius); j <= Math.min(fn.length - 2, fi + radius); j++) {
           const c = fn[j], d = fn[j + 1], vx = d.x - c.x, vy = d.y - c.y;
           const determinant = ux * vy - uy * vx;
           if (Math.abs(determinant) < 1e-12) continue;
@@ -435,7 +447,7 @@
           if (distance < score) { score = distance; best = { a, b, c, d, s: Math.max(0, Math.min(1, s)), t: Math.max(0, Math.min(1, t)), i, j }; }
         }
       }
-      return best || (!full ? this._locateCrossing(crossing, true) : null);
+      return best || (radius !== Infinity ? this._locateCrossing(crossing, Infinity) : null);
     }
 
     // Core-draft coordinates, independent of material-particle indices.
@@ -448,12 +460,14 @@
       return { x: a.x + s * (b.x - a.x), y: a.y + s * (b.y - a.y), z: (a.z + s * (b.z - a.z) + c.z + t * (d.z - c.z)) / 2 };
     }
 
-    _crossingOrder(full = false) {
+    _crossingOrder() {
       // Draft signs establish the initial weave only. Once released, actual
       // capsule contact determines whether yarns touch, slide, or disengage.
       if (this.released) return;
       for (const crossing of this.crossings) {
-        const best = this._locateCrossing(crossing, full);
+        const wi = initialSegment(crossing.warpYarn.nodes, 'y', crossing.weft.home.y);
+        const fi = initialSegment(crossing.weftYarn.nodes, 'x', crossing.warp.home.x);
+        const best = this._locateCrossing(crossing, 1, wi, fi);
         if (!best) continue;
         const { a, b, c, d, s, t, i, j } = best, u = 1 - s, v = 1 - t;
         crossing.wi = i; crossing.fi = j;
@@ -481,8 +495,9 @@
       // Adjacent-node bending removes tiny zigzags left between those stencils
       // without appreciably flattening the much longer physical crimp waves.
       // Both corrections preserve each triplet's center of mass.
-      for (const stride of [this.segmentsPerCrossing / 2, 1]) {
-        const strength = stride === 1 ? Math.min(.3, bend * 64) : bend;
+      const halfCell = this.segmentsPerCrossing / 2;
+      for (const stride of halfCell === 1 ? [1] : [halfCell, 1]) {
+        const strength = stride === halfCell ? bend : Math.min(.3, bend * 64);
         for (const yarn of this.physicalYarns) {
           for (let k = stride; k < yarn.nodes.length - stride; k++) {
             const a = yarn.nodes[k - stride], b = yarn.nodes[k], c = yarn.nodes[k + stride];
@@ -604,4 +619,5 @@
 
   if (typeof module !== 'undefined' && module.exports) module.exports = ClothSimulation;
   if (root) root.ClothSimulation = ClothSimulation;
-})(typeof window === 'undefined' ? null : window);
+}
+installClothSimulation(typeof self === 'undefined' ? null : self);

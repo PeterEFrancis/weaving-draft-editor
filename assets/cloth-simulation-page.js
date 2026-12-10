@@ -2,14 +2,15 @@
 
 (() => {
   const $ = id => document.getElementById(id);
-  const canvas = $('cloth'), renderer = new ClothRenderer(canvas);
+  const canvas = $('cloth');
   const controls = ['diameter', 'warpTension', 'weftTension', 'bending', 'friction'];
   const endControls = ['warpEnds', 'weftEnds'];
   const viewButtons = [...document.querySelectorAll('[data-view]')];
   const camera = { yaw: 0, elevation: Math.PI / 2, zoom: 1 };
   const cells = [];
-  let draft, sourceDraft, sourceYarns = null, yarnScale = 1, simulation = null, drag = null, worker = null, timer = null;
+  let draft, sourceDraft, sourceYarns = null, yarnScale = 1, simulation = null, drag = null, renderer, worker = null, timer = null;
   let revision = 0, framePending = false, workerBusy = false, uploadRevision = 0, sizeEdited = false;
+  let progressTimer;
   let renderedRows = 0, renderedCols = 0;
   let uploadedDraft = false;
 
@@ -62,11 +63,11 @@
     $('weft-count').value = rows;
     $('draft-size').textContent = `${cols} ends × ${rows} picks`;
     $('draft').style.setProperty('--draft-columns', cols);
-    if (renderedRows !== rows || renderedCols !== cols) {
+    if (uploadedDraft || renderedRows !== rows || renderedCols !== cols) {
       $('draft').replaceChildren(); cells.length = 0;
       renderedRows = rows; renderedCols = cols;
     }
-    if (!cells.length) {
+    if (!uploadedDraft && !cells.length) {
       for (let row = 0; row < rows; row++) for (let col = 0; col < cols; col++) {
         const cell = document.createElement('button');
         cell.type = 'button';
@@ -120,61 +121,90 @@
   }
 
   function setState(text, pending = false) {
-    $('state').textContent = text;
+    if ($('state').textContent !== text) $('state').textContent = text;
     $('state').dataset.pending = String(pending);
     $('state').dataset.released = String(Boolean(simulation));
-    $('viewer').setAttribute('aria-busy', String(pending));
+    canvas.closest('.viewport').setAttribute('aria-busy', String(pending));
   }
 
-  function showResult(result, timing, finished = true) {
+  function showResult(result, final) {
     const { metrics } = result;
-    simulation = true;
     // Transfer the solver snapshot directly to the mesh worker; the page only
     // updates controls and metrics while geometry is prepared in the background.
-    renderer.setState(result, camera);
+    renderer.setState({ ...result, final }, camera);
     const percent = value => (Math.abs(value) < .0005 ? '0.0' : (value * 100).toFixed(1)) + '%';
     $('warp-metric').textContent = percent(metrics.warpContraction);
     $('weft-metric').textContent = percent(metrics.weftContraction);
-    $('update-timing').textContent = timing;
-    if (finished) {
-      $('state').dataset.converged = String(result.converged);
-      $('state').dataset.visuallySettled = String(result.visuallySettled);
-      setState(result.converged ? 'Settled preview' : result.visuallySettled ? 'Visually settled' : 'Preview ready');
-    } else {
-      setState('Settling cloth…', true);
-    }
+  }
+
+  function finishUpdate(message, detail = '') {
+    clearInterval(progressTimer);
+    setState(message);
+    $('update-timing').textContent = detail;
   }
 
   function requestResult() {
     const requestedAt = performance.now();
     const id = ++revision, options = readOptions();
     const snapshot = draft.map(row => row.slice());
+    const large = draft.length * draft[0].length > 4096;
+    let iterations = 0, previewDrawn = false, result = null;
+    const elapsed = () => (performance.now() - requestedAt) / 1000;
+    const updateTiming = () => {
+      const stepCount = iterations ? ` · ${iterations} relaxation steps` : '';
+      $('update-timing').textContent = `${Math.floor(elapsed())} s elapsed${stepCount}`;
+    };
     clearTimeout(timer);
+    clearInterval(progressTimer);
     if (workerBusy) { worker.terminate(); worker = null; workerBusy = false; }
-    setState('Updating cloth…', true);
-    $('update-timing').textContent = 'Calculating…';
+    setState(large ? 'Preparing large draft…' : 'Preparing cloth…', true);
+    $('update-timing').textContent = large ? 'Large drafts take longer to simulate' : 'Calculating…';
+    progressTimer = setInterval(updateTiming, 1000);
+    renderer.onRender = (renderedId, final) => {
+      if (renderedId !== id) return;
+      simulation = previewDrawn = true;
+      if (final && result) {
+        const { converged, visuallySettled } = result;
+        $('state').dataset.converged = String(converged);
+        $('state').dataset.visuallySettled = String(visuallySettled);
+        finishUpdate(converged ? 'Settled preview' : visuallySettled ? 'Visually settled' : 'Preview ready',
+          `Updated in ${elapsed().toFixed(1)} s`);
+      } else if (!result) {
+        setState('Settling cloth…', true);
+      }
+    };
     // Coalesce slider events, then animate real states from the worker.
     timer = setTimeout(() => {
       // Retain an idle worker so its solver stays compiled between adjustments.
-      const current = worker || new Worker('assets/cloth-relaxation-worker.js?v=wdi-yarns-1');
+      let current;
+      try {
+        current = worker || createClothWorker('assets/cloth-relaxation-worker.js?v=local-workers-1',
+          [installClothSimulation, installClothEquilibrium, startClothRelaxationWorker]);
+      } catch {
+        finishUpdate('Could not start the cloth simulator.');
+        return;
+      }
       worker = current;
       workerBusy = true;
       const fail = () => {
         if (id !== revision || worker !== current) return;
         current.terminate(); worker = null; workerBusy = false;
-        setState('Could not update cloth. Change a setting to try again.');
-        $('update-timing').textContent = '';
+        finishUpdate('Could not update cloth. Change a setting to try again.');
       };
       current.onerror = event => { event.preventDefault(); fail(); };
       current.onmessage = ({ data }) => {
         if (id !== revision || worker !== current || data.id !== id) return;
+        iterations = data.iterations;
         if (data.type === 'frame') {
-          showResult(data, ((performance.now() - requestedAt) / 1000).toFixed(1) + ' s', false);
+          if (!previewDrawn) setState('Rendering 3D preview…', true);
+          showResult(data, false);
           return;
         }
         if (data.type !== 'result') { fail(); return; }
         workerBusy = false;
-        showResult(data, 'Updated in ' + ((performance.now() - requestedAt) / 1000).toFixed(1) + ' s');
+        result = data;
+        setState('Rendering final preview…', true);
+        showResult(data, true);
       };
       current.postMessage({ id, draft: snapshot, options });
     }, 60);
@@ -193,6 +223,13 @@
     const rect = canvas.getBoundingClientRect();
     renderer.resize(rect.width, rect.height, window.devicePixelRatio || 1);
     invalidate();
+  }
+
+  try {
+    renderer = new ClothRenderer(canvas);
+  } catch (error) {
+    finishUpdate(error.message || 'Could not start the cloth viewer.');
+    return;
   }
 
   $('pattern').addEventListener('change', () => selectPattern($('pattern').value));
@@ -216,10 +253,10 @@
     sourceYarns = imported.yarns || null;
     yarnScale = sourceYarns ? Math.max(...sourceYarns.warp.concat(sourceYarns.weft).map(yarn => yarn.thickness)) : 1;
     draft = resizedDraft(sourceDraft.length, sourceDraft[0].length);
-    sizeEdited = true;
     $('pattern').querySelector('[value="custom"]').textContent = 'Custom · ' + (imported.name || fallbackName);
     $('pattern').value = 'custom';
     refreshDraft();
+    sizeEdited = $('warp-count').validity.valid && $('weft-count').validity.valid;
     requestResult();
   }
 
@@ -263,7 +300,13 @@
   });
   controls.forEach(id => $(id).addEventListener('input', requestResult));
   endControls.forEach(id => $(id).addEventListener('change', requestResult));
-  renderer.onError = () => setState('Could not draw cloth.');
+  renderer.onError = () => {
+    clearTimeout(timer);
+    worker?.terminate();
+    worker = null;
+    workerBusy = false;
+    finishUpdate('Could not draw cloth.');
+  };
 
   function cameraChanged() { viewButtons.forEach(button => button.setAttribute('aria-pressed', 'false')); invalidate(); }
   viewButtons.forEach(button => button.addEventListener('click', () => {

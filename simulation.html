@@ -145,12 +145,12 @@
       </section>
     </aside>
     <div>
-      <section id="viewer" class="panel" aria-label="Cloth relaxation viewer" aria-busy="true">
+      <section id="viewer" class="panel" aria-label="Cloth relaxation viewer">
         <div class="stage-toolbar">
-          <div id="state" class="state" role="status" data-released="false" data-pending="true">Updating cloth…</div>
+          <div id="state" class="state" role="status" data-released="false" data-pending="true">Preparing cloth…</div>
           <span id="update-timing" class="small">Updates automatically</span>
         </div>
-        <div class="viewport">
+        <div class="viewport" aria-busy="true">
           <canvas id="cloth" tabindex="0" aria-label="3D yarn simulation. Drag or use arrow keys to rotate; plus and minus to zoom.">Your browser needs canvas support to display the cloth.</canvas>
           <div class="view-toolbar">
             <div class="view-buttons" role="group" aria-label="Camera view">
@@ -168,9 +168,14 @@
     </div>
   </div>
 </main>
-<script src="assets/cloth-renderer.js?v=wdi-yarns-1"></script>
+<script src="assets/cloth-worker.js?v=local-workers-1"></script>
+<script src="assets/cloth-simulation.js?v=local-workers-1"></script>
+<script src="assets/cloth-equilibrium.js?v=local-workers-1"></script>
+<script src="assets/cloth-renderer.js?v=local-workers-1"></script>
+<script src="assets/cloth-renderer-worker.js?v=local-workers-1"></script>
+<script src="assets/cloth-relaxation-worker.js?v=local-workers-1"></script>
 <script src="assets/cloth-weave-presets.js?v=double-cloth-1"></script>
-<script src="assets/cloth-draft-import.js?v=wdi-yarns-1"></script>
-<script src="assets/cloth-simulation-page.js?v=drafter-transfer-1"></script>
+<script src="assets/cloth-draft-import.js?v=large-drafts-1"></script>
+<script src="assets/cloth-simulation-page.js?v=local-workers-1"></script>
 </body>
 </html>

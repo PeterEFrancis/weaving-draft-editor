@@ -2,11 +2,16 @@
 (function (root) {
   'use strict';
 
+  const MAX_DRAFT_AXIS = 256;
+  const MAX_DRAFT_CROSSINGS = 24_576;
+
   function dimensions(rows, cols) {
     if (!Number.isInteger(rows) || !Number.isInteger(cols) || rows < 2 || cols < 2) {
       throw new Error('The WDD/WDI draft must have at least 2 ends and 2 picks.');
     }
-    if (rows > 64 || cols > 64) throw new Error('Simulation supports up to 64 ends × 64 picks (4,096 crossings). Export a smaller WDD/WDI repeat.');
+    if (rows > MAX_DRAFT_AXIS || cols > MAX_DRAFT_AXIS || rows * cols > MAX_DRAFT_CROSSINGS) {
+      throw new Error(`Simulation supports up to ${MAX_DRAFT_AXIS} ends, ${MAX_DRAFT_AXIS} picks, and ${MAX_DRAFT_CROSSINGS.toLocaleString('en-US')} crossings. Export a smaller WDD/WDI repeat.`);
+    }
   }
 
   function yarnData(state, cols, rows) {
@@ -87,7 +92,7 @@
     return { draft: matrix.map(row => row.map(Boolean)), name: typeof name === 'string' && name.trim() ? name.trim() : 'Custom draft', ...(yarns ? { yarns } : {}) };
   }
 
-  const api = { parse };
+  const api = { parse, MAX_DRAFT_AXIS, MAX_DRAFT_CROSSINGS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (root) root.ClothDraftImport = api;
 })(typeof window === 'undefined' ? null : window);
