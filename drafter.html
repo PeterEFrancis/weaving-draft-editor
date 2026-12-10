@@ -523,13 +523,18 @@
 
   .pattern-color-stack {
     position: relative;
-    display: flex;
-    flex-direction: row;
-    align-items: stretch;
-    gap: 0;
+    display: grid;
+    grid-template-columns: auto auto;
+    row-gap: 0.2rem;
     flex: 0 0 auto;
-    height: var(--pattern-color-control-height);
     overflow: visible;
+  }
+
+  .pattern-color-warp-count {
+    grid-column: 1 / -1;
+    text-align: center;
+    font-size: 0.78rem;
+    font-variant-numeric: tabular-nums;
   }
 
   .pattern-color-stack-ghost {
@@ -2578,7 +2583,7 @@
               <input class="form-check-input" type="checkbox" role="switch" id="draft-print-include-yarns">
               <label class="form-check-label fw-semibold" for="draft-print-include-yarns">Include yarns</label>
             </div>
-            <div class="form-text">Adds yarn color swatches and yarn weights with the draft info page.</div>
+            <div class="form-text">Adds yarn swatches, weights, and warp end counts to the draft info page.</div>
           </div>
 
           <div class="print-modal-card print-modal-render-group" id="draft-print-render-group">
@@ -6602,8 +6607,22 @@ function createPatternColorDeleteButton(colorId) {
   return deleteButton;
 }
 
+function getWarpEndCountsByYarn() {
+  const counts = new Map();
+  for (let end = 0; end < warp; end++) {
+    const assignment = getWarpAssignment(end);
+    if (assignment) counts.set(assignment.colorId, (counts.get(assignment.colorId) || 0) + 1);
+  }
+  return counts;
+}
+
+function formatWarpEndCount(count) {
+  return count ? `${count} warp ${count === 1 ? "end" : "ends"}` : "";
+}
+
 function syncPatternColorUsageUI() {
   const container = document.getElementById("pattern-colors");
+  const counts = getWarpEndCountsByYarn();
 
   container.querySelectorAll(".pattern-color-stack").forEach(stack => {
     const item = stack.querySelector(".pattern-color-item");
@@ -6612,7 +6631,10 @@ function syncPatternColorUsageUI() {
     if (!colorId) {
       return;
     }
-    const shouldShowDeleteButton = canDeletePatternColor(colorId);
+    const label = stack.querySelector(".pattern-color-warp-count");
+    label.hidden = !counts.has(colorId);
+    label.textContent = formatWarpEndCount(counts.get(colorId));
+    const shouldShowDeleteButton = !counts.has(colorId) && canDeletePatternColor(colorId);
 
     if (shouldShowDeleteButton && !existingDeleteButton) {
       stack.appendChild(createPatternColorDeleteButton(colorId));
@@ -6751,6 +6773,9 @@ function renderPatternColors() {
     item.appendChild(editButton);
     stack.appendChild(item);
     stack.appendChild(thicknessInput);
+    const warpCount = document.createElement("span");
+    warpCount.className = "pattern-color-warp-count";
+    stack.appendChild(warpCount);
     container.appendChild(stack);
   });
 
@@ -6961,6 +6986,22 @@ function getDraftPrintStyles() {
       line-height: 1.2;
       color: rgba(47, 36, 29, 0.72);
       white-space: nowrap;
+    }
+
+    .draft-print-warp-counts {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.2rem 1rem;
+      max-width: 7in;
+      font-size: 0.9rem;
+    }
+
+    .draft-print-warp-counts span {
+      white-space: nowrap;
+    }
+
+    .draft-print-warp-counts svg {
+      vertical-align: -0.05em;
     }
 
     .draft-print-area,
@@ -8512,13 +8553,14 @@ function createPrintableDraftYarnsSection() {
   infoGrid.style.marginTop = "0.16in";
 
   const yarnCard = createDraftPrintInfoCard("Yarns", { wide: true });
+  const warpCounts = getWarpEndCountsByYarn();
 
   patternColors.forEach((color, index) => {
     const isFirstRow = !yarnCard.querySelector(".draft-print-yarn-row");
     const row = document.createElement("div");
     row.className = "draft-print-yarn-row";
     row.style.display = "grid";
-    row.style.gridTemplateColumns = "auto minmax(0, 1fr) auto";
+    row.style.gridTemplateColumns = "auto minmax(0, 1fr) auto auto";
     row.style.alignItems = "center";
     row.style.gap = "0.08in";
     row.style.padding = "0.035in 0";
@@ -8530,7 +8572,7 @@ function createPrintableDraftYarnsSection() {
     swatch.setAttribute("viewBox", "0 0 24 24");
     swatch.setAttribute("width", "24");
     swatch.setAttribute("height", "24");
-    swatch.setAttribute("aria-label", `Yarn ${index + 1} color ${swatchColor}`);
+    swatch.setAttribute("aria-label", `Yarn ${getPatternColorLetter(index)} color ${swatchColor}`);
     swatch.style.width = "0.22in";
     swatch.style.height = "0.22in";
     swatch.style.border = "1px solid #000000";
@@ -8547,7 +8589,7 @@ function createPrintableDraftYarnsSection() {
     name.className = "draft-print-yarn-name";
 
     const yarnLabel = document.createElement("span");
-    yarnLabel.textContent = `Yarn ${index + 1}`;
+    yarnLabel.textContent = `Yarn ${getPatternColorLetter(index)}`;
 
     const yarnHex = document.createElement("span");
     yarnHex.className = "draft-print-yarn-hex";
@@ -8563,6 +8605,9 @@ function createPrintableDraftYarnsSection() {
     row.appendChild(swatch);
     row.appendChild(name);
     row.appendChild(weight);
+    const ends = document.createElement("span");
+    ends.textContent = formatWarpEndCount(warpCounts.get(color.id));
+    row.appendChild(ends);
     yarnCard.appendChild(row);
   });
 
@@ -8970,12 +9015,19 @@ function getDraftPrintHeaderMarkup() {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;");
+  const counts = getWarpEndCountsByYarn();
+  const warpYarns = patternColors.map((color, index) => {
+    if (!counts.has(color.id)) return "";
+    const swatch = `<svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12"><rect x=".5" y=".5" width="11" height="11" fill="${color.value}" stroke="currentColor"/></svg>`;
+    return `<span>${swatch} Yarn ${getPatternColorLetter(index)} · ${formatWarpEndCount(counts.get(color.id))}</span>`;
+  }).join("");
 
   return `
     <div class="draft-print-header">
       <div class="draft-print-meta">
         <div class="draft-print-title">${draftTitle}</div>
         <div class="draft-print-date">Printed ${printedDate}</div>
+        ${warpYarns ? `<div class="draft-print-warp-counts">${warpYarns}</div>` : ""}
       </div>
     </div>
   `;
