@@ -47,7 +47,7 @@
   body {
     margin: 0;
     min-height: 100dvh;
-    overflow-x: hidden;
+    overflow-x: auto;
     overflow-y: auto;
     color: var(--ink);
     background: transparent;
@@ -733,26 +733,20 @@
     align-self: start;
   }
 
-  @media (max-width: 767.98px) {
-    .pattern-colors-tools {
-      justify-content: flex-start;
+  @media screen {
+    .page-shell {
+      min-width: 48rem;
     }
   }
 
   @media (max-width: 900px) {
-    .workspace-toolbar-main {
-      display: flex;
+    .workspace-toolbar-actions .toolbar-action {
+      padding-inline: 0.375rem;
     }
 
     .controls-toolbar {
       flex-basis: 100%;
-      min-width: 0;
-    }
-
-    .toolbar-field,
-    .toolbar-field-render-style,
-    .toolbar-field-zoom {
-      width: 100%;
+      column-gap: 0.375rem;
     }
   }
 
@@ -1186,6 +1180,17 @@
     display: none;
     width: 0;
     height: 0;
+  }
+
+  @media (width < 48rem) {
+    /* Allow swiping across the workspace while editable cells keep their drag gestures. */
+    .draft-grid-scroll {
+      touch-action: pan-x pan-y;
+    }
+
+    .drawdown-scroll {
+      overscroll-behavior: auto;
+    }
   }
 
   th {
@@ -12209,7 +12214,7 @@ function paintCompactDrawdown() {
   const left = Math.floor(Math.max(0, drawdownScrollElement.scrollLeft - overscan) * renderScale) / renderScale;
   const top = Math.floor(Math.max(0, drawdownScrollElement.scrollTop - overscan) * renderScale) / renderScale;
   const width = Math.max(1, Math.min(totalWidth - left,
-    Math.min(drawdownScrollElement.clientWidth || window.innerWidth, window.innerWidth) + overscan * 2));
+    (drawdownScrollElement.clientWidth || window.innerWidth) + overscan * 2));
   const height = Math.max(1, Math.min(totalHeight - top,
     Math.min(drawdownScrollElement.clientHeight || window.innerHeight, window.innerHeight) + overscan * 2));
 
